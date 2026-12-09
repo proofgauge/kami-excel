@@ -162,17 +162,21 @@ Add-Result "gui server on 127.0.0.1:8799 returns HTTP 200 with the Japanese page
 Add-Result "gui server killed" $dead ""
 
 # ---- .bat launchers (as shipped). Both end in `pause`; feed it a newline.
-$batWork = Join-Path $Work "bat 試験"
-New-Item -ItemType Directory -Force -Path $batWork | Out-Null
-Copy-Item (Join-Path $Repo "kami-setup-windows.bat") $batWork
-Copy-Item (Join-Path $Repo "kami-gui.bat") $batWork
+# They install the folder they live in (`pip install .`), so run them in a copy of the repository in a folder
+# whose name is Japanese and contains a space, like an extracted ZIP.
+$batWork = Join-Path $Work "kami-excel 展開"
+robocopy $Repo $batWork /E /XD .git .venv dist build .pytest_cache __pycache__ smoke-logs /NFL /NDL /NJH /NJS /NP | Out-Null
 $setupLog = Join-Path $LogDir "13_bat_setup.txt"
-cmd /c "chcp 932 >nul & cd /d `"$batWork`" & (echo.| kami-setup-windows.bat) > `"$setupLog`" 2>&1"
+$setupBatch = Join-Path $LogDir "run_13_bat_setup.bat"
+[IO.File]::WriteAllBytes($setupBatch, [Text.Encoding]::GetEncoding(932).GetBytes("@echo off`r`nchcp 932 >nul`r`ncd /d `"$batWork`"`r`necho.| call kami-setup-windows.bat`r`n"))
+cmd /c "`"$setupBatch`" > `"$setupLog`" 2>&1"
 $setupCode = $LASTEXITCODE
 $venvPy = Join-Path $batWork ".venv\Scripts\python.exe"
 Add-Result "kami-setup-windows.bat creates .venv and installs kami" ($setupCode -eq 0 -and (Test-Path $venvPy)) "exit=$setupCode"
 $guiBatLog = Join-Path $LogDir "14_bat_gui.txt"
-$pb = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "chcp 932 >nul & cd /d `"$batWork`" & (echo.| kami-gui.bat)" -PassThru -RedirectStandardOutput $guiBatLog -RedirectStandardError (Join-Path $LogDir "14_bat_gui_err.txt") -WindowStyle Hidden
+$guiBatch = Join-Path $LogDir "run_14_bat_gui.bat"
+[IO.File]::WriteAllBytes($guiBatch, [Text.Encoding]::GetEncoding(932).GetBytes("@echo off`r`nchcp 932 >nul`r`ncd /d `"$batWork`"`r`necho.| call kami-gui.bat`r`n"))
+$pb = Start-Process -FilePath "cmd.exe" -ArgumentList "/c", "`"$guiBatch`"" -PassThru -RedirectStandardOutput $guiBatLog -RedirectStandardError (Join-Path $LogDir "14_bat_gui_err.txt") -WindowStyle Hidden
 $status = 0
 for ($i = 0; $i -lt 40; $i++) {
   Start-Sleep -Milliseconds 750
