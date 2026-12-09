@@ -104,7 +104,12 @@ def read_book(path: str | Path) -> Book:
     p = Path(path)
     ext = p.suffix.lower()
     if ext in (".xlsx", ".xlsm"):
-        return _read_xlsx(p)
+        try:
+            return _read_xlsx(p)
+        except FileNotFoundError:
+            raise
+        except Exception as e:  # not a zip (corrupt, or a password-protected file: Office encrypts into a non-zip container)
+            return Book(str(p), "other", [], read_error=f"{ext} を開けませんでした(壊れているか、パスワード付きの可能性があります): {type(e).__name__}")
     if ext == ".xls":
         return _read_xls(p)
     if ext in (".csv", ".tsv", ".txt"):

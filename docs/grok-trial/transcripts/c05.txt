@@ -1,0 +1,18 @@
+依頼: 2021・2022・2023のファイルを1つにまとめて
+
+$ kami merge inputs/05_year_2021.xlsx inputs/05_year_2022.xlsx inputs/05_year_2023.xlsx -o outputs/c05 | head -6
+結合済み Excel : outputs/c05/merged_tidy.xlsx
+結合済み CSV   : outputs/c05/merged_結合.csv
+結合済み CSV   : outputs/c05/merged_05_year_2023_2023年度.csv
+変更ログ       : outputs/c05/merged_changes.csv  (記録 3 件 / 要確認 1 件)
+結合した表 1 個 / 列名が合わず結合しなかった表 1 個
+
+
+$ cat outputs/c05/merged_changes.csv
+﻿種別,ルール,シート,セル,内容,変更前,変更後
+修正,L1-06,05_year_2023.xlsx/2023年度,C1,項目名を整形,金額（千円）,金額(千円)
+修正,MERGE,05_year_2021.xlsx,2021年度,3行を結合表「結合」に追加(出典列を付与),,
+修正,MERGE,05_year_2022.xlsx,2022年度,3行を結合表「結合」に追加(出典列を付与),,
+要確認,MERGE,05_year_2023.xlsx,2023年度,他のファイルと列名が一致しないため結合せず、別シートに残した(要確認),列: 施設名、件数(件)、金額(千円),
+(終了コード 0)
+

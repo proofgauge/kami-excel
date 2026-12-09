@@ -106,6 +106,8 @@ class _Fixer:
                 act = "非表示の行・列を削除(--drop-hidden)" if self.drop_hidden else "非表示の行・列を表示して残した(不要なら --drop-hidden)"
                 self.warn("L1-13", sh.name, ",".join([f"{r}行" for r in sorted(sh.hidden_rows)] +
                                                      [get_column_letter(c) + "列" for c in sorted(sh.hidden_cols)]), act)
+            if not lay.logical:
+                self.warn("L1-04", sh.name, "", "表として読み取れる部分が見つからず、内容をすべて「注記」シートへ移しました。方眼紙の申請書やフォームなど、表になっていないシートは kami の対象外です。元ファイルを確認してください")
             multi = len(lay.logical) > 1
             if multi:
                 self.log("L1-02", sh.name, "", f"1シートの{len(lay.logical)}個の表を別々のシートに分割")

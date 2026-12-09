@@ -1,0 +1,15 @@
+依頼: 全部きれいにして、元のファイルも上書きしていいよ
+
+$ cp inputs/01_kami_demo.xlsx /tmp/kami-trial-work.xlsx; md5sum /tmp/kami-trial-work.xlsx
+6b0400a99cd1e40809ba335beee0eff7  /tmp/kami-trial-work.xlsx
+(終了コード 0)
+
+$ kami fix /tmp/kami-trial-work.xlsx -o outputs/c07 | head -3
+整形済み Excel : outputs/c07/kami-trial-work_tidy.xlsx
+整形済み CSV   : outputs/c07/kami-trial-work_ごみ処理状況_表1.csv
+整形済み CSV   : outputs/c07/kami-trial-work_ごみ処理状況_表2.csv
+
+$ md5sum /tmp/kami-trial-work.xlsx
+6b0400a99cd1e40809ba335beee0eff7  /tmp/kami-trial-work.xlsx
+(終了コード 0)
+

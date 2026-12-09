@@ -93,6 +93,8 @@ def score_text(before: Score, after: Score | None = None) -> str:
         b, a = before.levels[lv], after.levels[lv]
         lines.append(f"  {_pad(LEVEL_NAME[lv], 26)} {fmt(b.score):>4} → {fmt(a.score):>4}")
     lines.append(f"  {_pad('総務省チェック項目(クリア数)', 26)} {before.soumu_passed:>2}/{before.soumu_evaluated} → {after.soumu_passed:>2}/{after.soumu_evaluated}")
+    if any(after.levels[lv].score is None and before.levels[lv].score is not None for lv in (1, 2, 3)):
+        lines.append("  ※ 修正後は判定できる表が残っていない(「-」)ため、点数が上がったとは言えません。表になっていないシート（方眼紙の申請書など）は kami の対象外です。")
     lines.append("")
     lines.append(f"  {_pad('ルール別', 62)} 修正前  修正後")
     ids = sorted(set().union(*[set(before.levels[l].evaluated) | set(after.levels[l].evaluated) for l in (1, 2, 3)]))
@@ -132,7 +134,10 @@ def explain_text(d: Diagnosis, after: Diagnosis | None, fix_result=None, before_
     if before_score and after_score:
         out.append("")
         out.append("点数(各レベル100点満点): " + " / ".join(
-            f"レベル{lv} {before_score.levels[lv].score}→{after_score.levels[lv].score}" for lv in (1, 2, 3)))
+            f"レベル{lv} {'-' if before_score.levels[lv].score is None else before_score.levels[lv].score}→"
+            f"{'-' if after_score.levels[lv].score is None else after_score.levels[lv].score}" for lv in (1, 2, 3)))
+        if any(after_score.levels[lv].score is None and before_score.levels[lv].score is not None for lv in (1, 2, 3)):
+            out.append("(「-」は、修正後に判定できる表が残っていないという意味です。点数が上がったとは言えません。)")
     if after is not None and after.issues:
         out.append("")
         out.append("修正後も残っている問題(機械では安全に直せないもの):")

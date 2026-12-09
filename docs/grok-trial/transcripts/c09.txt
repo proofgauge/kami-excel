@@ -1,0 +1,10 @@
+依頼: この .xlsb も直して
+
+$ kami fix inputs/08_binary.xlsb -o outputs/c09
+kami: 読み込めない形式です: .xlsb は読み込めません
+(終了コード 2)
+
+$ printf 'not a zip' > /tmp/kami-trial-bad.xlsx; kami fix /tmp/kami-trial-bad.xlsx -o outputs/c09
+kami: 読み込めない形式です: .xlsx を開けませんでした(壊れているか、パスワード付きの可能性があります): BadZipFile
+(終了コード 2)
+

@@ -1,0 +1,23 @@
+依頼: 非表示の行は要らないから消して。年度は横のままでいいよ
+
+$ kami diagnose inputs/02_hidden_wide.xlsx --max 3 | grep -A4 L1-13
+■ L1-13 不要な行や列を非表示のまま残さない [CRITICAL] 2件
+  なぜ困るか: 非表示の行・列は、見えないのに読み込まれてしまいます。
+  - [自動修正] 人口!6行目: 値の入った行が非表示になっています。表示して残します(不要なら --drop-hidden で削除)。
+  - [自動修正] 人口!E列: 値の入った列が非表示になっています。表示して残します(不要なら --drop-hidden で削除)。
+  根拠: 行政データにおける機械可読性に関するルール p.16「そのため、公開するデータに不要な行や列は、グループ化による折りたたみも含め、非表示にするのではなく、完全に削除すること。」
+--
+  レベル1 閲覧・転記可能: 85 点  (判定 13 ルール, 不合格 L1-04, L1-13)
+  レベル2 集計・分析可能: 100 点  (判定 5 ルール, 不合格 なし)
+  レベル3 連携・自動化可能: 0 点  (判定 4 ルール, 不合格 L3-01, L3-04, L3-05, L3-09)
+  総務省チェック項目: 11/13 項目クリア
+
+$ kami fix inputs/02_hidden_wide.xlsx -o outputs/c02 --drop-hidden --no-melt | head -4
+整形済み Excel : outputs/c02/02_hidden_wide_tidy.xlsx
+整形済み CSV   : outputs/c02/02_hidden_wide_人口.csv
+変更ログ       : outputs/c02/02_hidden_wide_changes.csv  (修正 6 件 / 要確認 1 件)
+
+
+$ grep -E '要確認|L1-13' outputs/c02/02_hidden_wide_changes.csv
+要確認,L1-13,人口,"6行,E列",非表示の行・列を削除(--drop-hidden),,
+

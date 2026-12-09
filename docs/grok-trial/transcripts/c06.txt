@@ -1,0 +1,16 @@
+依頼: 古いxlsだけど直せる？数式もチェックして
+
+$ kami fix inputs/06_old.xls -o outputs/c06 | head -8
+整形済み Excel : outputs/c06/06_old_tidy.xlsx
+整形済み CSV   : outputs/c06/06_old_月報.csv
+変更ログ       : outputs/c06/06_old_changes.csv  (修正 4 件 / 要確認 1 件)
+
+採点 修正前 → 修正後(Harunobu 公開の配点式で計算。判定ロジックは kami 独自)
+  レベル1 閲覧・転記可能        0 →  100
+  レベル2 集計・分析可能      100 →  100
+  レベル3 連携・自動化可能      0 →   90
+
+$ grep -E 'L1-01|要確認' outputs/c06/06_old_changes.csv
+修正,L1-01,,,旧形式 .xls を .xlsx で保存し直した,06_old.xls,06_old_tidy.xlsx
+要確認,K-01,月報,合計,合計・小計の列「合計」を明細と同じ表に残した(内訳の和と一致。分けるには kami fix --totals separate),,
+

@@ -182,6 +182,7 @@ merge_files(["a.xlsx", "b.xls"], "out")
 [`skills/kami-excel/SKILL.md`](skills/kami-excel/SKILL.md) は Grok Bot 用のスキルです。
 ユーザーが乱雑な Excel を渡すと、Bot が自分の作業環境で `kami` を実行し、診断・修正・点数と、
 それをやさしい日本語で説明して返します。説明文は Bot 自身が書くので、xAI API の料金はかかりません。
+実際に10件の頼みごとで試した記録（実行したコマンドと出力つき）: [`docs/grok-trial/TRIAL.md`](docs/grok-trial/TRIAL.md)。
 
 `kami explain --xai` は任意の機能で、環境変数 `XAI_API_KEY` があるときだけ xAI API(既定モデル `grok-4.7`、
 `KAMI_XAI_MODEL` で変更可)に**診断結果の要約だけ**を送って説明文を作ります。テストでは一切呼びません。

@@ -1,0 +1,16 @@
+依頼: 合計行は別の表にして。でも合ってるかも確認して
+
+$ kami fix inputs/04_totals.xlsx -o outputs/c04 --totals separate | head -4
+整形済み Excel : outputs/c04/04_totals_tidy.xlsx
+整形済み CSV   : outputs/c04/04_totals_部署別.csv
+変更ログ       : outputs/c04/04_totals_changes.csv  (修正 3 件 / 要確認 1 件)
+
+
+$ cat outputs/c04/04_totals_changes.csv
+﻿種別,ルール,シート,セル,内容,変更前,変更後
+修正,L2-06,部署別,B6,数式を計算結果の値に置換,=SUM(B2:B5),100
+修正,L2-06,部署別,C6,数式を計算結果の値に置換,=SUM(C2:C5),106
+修正,L2-06,部署別,D6,数式を計算結果の値に置換,=SUM(D2:D4),61
+要確認,K-02,部署別,A6,合計行「合計」が内訳の和と一致しません(「6月」61≠内訳の和104)。合計範囲漏れの可能性があるため動かさず残した,,
+(終了コード 0)
+
