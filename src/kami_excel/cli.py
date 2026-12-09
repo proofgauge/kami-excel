@@ -210,7 +210,17 @@ def build_parser():
     return ap
 
 
+def _utf8_stdio():
+    """Windows consoles often use cp932/charmap; Japanese output must not crash the command."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8", errors="replace")
+        except (AttributeError, ValueError, OSError):
+            pass
+
+
 def main(argv=None):
+    _utf8_stdio()
     if argv is None:
         argv = sys.argv[1:]
         if not argv and getattr(sys, "frozen", False):  # double-clicked kami.exe: open the GUI
