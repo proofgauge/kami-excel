@@ -1,10 +1,13 @@
 name: build-windows-exe
-# Builds a single-file kami.exe on a Windows runner.  Run it by hand (Actions → build-windows-exe → Run workflow)
-# or by pushing a tag like v0.2.0.  The exe is attached to the run as an artifact.
+# Builds a single-file kami.exe on a Windows runner and smoke-tests the exe itself (not the Python package)
+# under code page 932.  Run it by hand (Actions → build-windows-exe → Run workflow) or by pushing a tag like v0.2.1.
+# The exe and the smoke-test logs are uploaded as artifacts.  Attaching the exe to a release is a separate, manual step.
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+permissions:
+  contents: read
 jobs:
   exe:
     runs-on: windows-latest
@@ -13,15 +16,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ".[exe]"
+      - run: python -m pip install ".[exe]" xlwt
+      - run: python -m pytest -q
       - run: pyinstaller --noconfirm --onefile --name kami --collect-submodules kami_excel packaging/kami_entry.py
-      - name: smoke test the exe
+      - name: smoke test the exe (code page 932, Japanese file names)
+        shell: pwsh
+        run: pwsh -File packaging/smoke_windows.ps1 -Exe dist\kami.exe -LogDir smoke-logs
+      - name: checksum
+        if: always()
         shell: pwsh
         run: |
-          .\dist\kami.exe --version
-          .\dist\kami.exe demo --out demo-out
-          .\dist\kami.exe score demo-out\kami_demo.xlsx --compare
+          $h = (Get-FileHash dist\kami.exe -Algorithm SHA256).Hash.ToLower()
+          "$h  kami.exe" | Out-File -Encoding ascii dist\kami.exe.sha256
+          Get-Content dist\kami.exe.sha256
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: kami-windows-exe
-          path: dist/kami.exe
+          path: |
+            dist/kami.exe
+            dist/kami.exe.sha256
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: smoke-test-logs
+          path: smoke-logs/
