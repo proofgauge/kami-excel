@@ -1,0 +1,36 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "kami-excel"
+version = "0.2.0"
+description = "Diagnose, fix and score Japanese 'kami Excel' spreadsheets against the published machine-readability rules (総務省 2020 / 行政データ機械可読性ルール 2026)."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "proofgauge" }]
+requires-python = ">=3.10"
+dependencies = ["openpyxl>=3.1", "xlrd>=2.0.1"]
+keywords = ["excel", "machine-readable", "open-data", "japan", "tidy-data", "kami-excel"]
+classifiers = [
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3",
+  "Natural Language :: Japanese",
+  "Topic :: Office/Business :: Financial :: Spreadsheet",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "xlwt>=1.3"]
+exe = ["pyinstaller>=6"]
+
+[project.scripts]
+kami = "kami_excel.cli:main"
+
+[tool.setuptools.package-data]
+kami_excel = ["py.typed"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

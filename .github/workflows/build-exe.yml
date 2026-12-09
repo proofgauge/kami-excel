@@ -1,0 +1,27 @@
+name: build-windows-exe
+# Builds a single-file kami.exe on a Windows runner.  Run it by hand (Actions → build-windows-exe → Run workflow)
+# or by pushing a tag like v0.2.0.  The exe is attached to the run as an artifact.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install ".[exe]"
+      - run: pyinstaller --noconfirm --onefile --name kami --collect-submodules kami_excel packaging/kami_entry.py
+      - name: smoke test the exe
+        shell: pwsh
+        run: |
+          .\dist\kami.exe --version
+          .\dist\kami.exe demo --out demo-out
+          .\dist\kami.exe score demo-out\kami_demo.xlsx --compare
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kami-windows-exe
+          path: dist/kami.exe

@@ -1,0 +1,13 @@
+# downloaded guideline PDFs and third-party docs (kept local only)
+refs/
+# public government Excel files downloaded for manual testing
+samples-public/
+__pycache__/
+*.egg-info/
+.venv/
+.pytest_cache/
+dist/
+build/
+out/
+.build-venv/
+*.spec
