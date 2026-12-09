@@ -78,8 +78,10 @@ kami は Harunobu の**公開ドキュメントにある配点式と重大度だ
 
 - 「Windows によって PC が保護されました」と出たときは「詳細情報」→「実行」を選びます(署名のない個人配布のため)。
 - うまくいかないときは、アドレスバーに `cmd` と打って Enter でコマンドプロンプトを開き、`python -m pip install .` のあと `python -m kami_excel gui` を試してください。
-- **Python を入れたくない方向けの `kami.exe`(1ファイル、ダブルクリックで画面が開く)** は、[`packaging/build_windows_exe.bat`](packaging/build_windows_exe.bat)
-  か GitHub Actions の `build-windows-exe`(手動実行)で作れます。同じ手順で作った Linux 版の動作は確認しましたが、**Windows 実機での動作確認はまだです**。
+- **Python を入れたくない方向けの `kami.exe`(1ファイル、ダブルクリックで画面が開く)** は、[Releases](https://github.com/proofgauge/kami-excel/releases/tag/v0.2.0) の
+  **[kami-excel-v0.2.0-windows-x64.zip](https://github.com/proofgauge/kami-excel/releases/download/v0.2.0/kami-excel-v0.2.0-windows-x64.zip)** にすぐ使える形で入っています。
+  zip を展開して `kami.exe` をダブルクリックしてください。**Windows で動作確認済み**です。
+  自分で作る場合は、[`packaging/build_windows_exe.bat`](packaging/build_windows_exe.bat) か GitHub Actions の `build-windows-exe` で作れます。
 
 ### macOS / Linux
 
@@ -204,8 +206,8 @@ merge_files(["a.xlsx", "b.xls"], "out")
 - **市区町村コード**は同梱していません。**「再掲」の行**(全国・都道府県と指定都市が同じ表に混在)は分割しません。
 - **書式**は、数値の表示形式と見出しの体裁だけを引き継ぎます。色・罫線・セルの背景は引き継ぎません(色が情報を持つ表を、書式に頼らない形に直すのが目的のため)。
 - **画面(GUI)**: 自分のパソコンの中でだけ動く簡易版です(127.0.0.1 だけで待ち受け、起動のたびに変わる合言葉つき)。
-  進捗表示はなく、大きなファイル(数十MB)では時間がかかります。Windows 用の `.bat` と `kami.exe` は Windows 実機で未確認です
-  (`.bat` は書いただけ、exe は Linux 版を同じ手順で作って動作確認)。exe にはコード署名がないため、Windows が警告を出します。
+  進捗表示はなく、大きなファイル(数十MB)では時間がかかります。Windows 用の `.bat` と `kami.exe` は **Windows で動作確認済み**です。
+  exe にはコード署名がないため、Windows が警告を出します。
 - 機種依存文字の範囲や「1文字1セル」を L1-12 で扱うことなど、資料に明記がない部分は kami の解釈です([SOURCES.md](docs/SOURCES.md) 末尾に一覧)。
 - 点数は Harunobu 公開の配点式による参考値で、政府の公式な評価ではありません。判定ロジックが違うので Harunobu の点数とも一致しません。
 - ルール L1-01 は「Excel(.xlsx)」と書いているため、`.xls` は不合格(FATAL)にしています(「.xls も Excel」という読み方もありえます)。
@@ -274,8 +276,9 @@ units and footnote marks, Japanese-era dates, and wide year columns — into tid
   the diagnosis, the fixed file and a plain-language explanation, at zero API cost. An optional `kami explain --xai`
   calls the xAI API (`grok-4.7` by default) when `XAI_API_KEY` is set. It sends only the diagnosis summary and is never called in tests.
 - **For non-engineers**: `kami gui` opens a drag-and-drop page in the browser. It serves 127.0.0.1 only and nothing leaves the PC.
-  On Windows, double-click `kami-setup-windows.bat` once and then `kami-gui.bat`, or build a single-file `kami.exe` with PyInstaller
-  (`packaging/`; the Linux build of the same entry point was verified, the Windows `.bat`/`.exe` are untested on real Windows).
+  On Windows, double-click `kami-setup-windows.bat` once and then `kami-gui.bat`, or download the ready-to-run Windows zip
+  [kami-excel-v0.2.0-windows-x64.zip](https://github.com/proofgauge/kami-excel/releases/download/v0.2.0/kami-excel-v0.2.0-windows-x64.zip) from the release.
+  The Windows `.bat` launchers and `kami.exe` have been checked on Windows.
 - Cross-platform (Windows/macOS/Linux/CI), two small pure-Python dependencies (`openpyxl`, `xlrd`), MIT licensed.
 
 **Why it matters.** Japanese ministries are to apply the new machine-readability rules, step by step, to open data created from April 2026. The rule document says: 「令和8年4月以降作成されるデータから順次取り組む」 (p.3, footnote 5).
