@@ -20,7 +20,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: python -m pip install ".[exe]" xlwt
+      - run: python -m pip install ".[test,exe]"
       - run: python -m pytest -q
       - run: pyinstaller --noconfirm --onefile --name kami --collect-submodules kami_excel packaging/kami_entry.py
       - name: smoke test the exe (code page 932, Japanese file names)
