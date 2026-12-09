@@ -6,6 +6,10 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
+    branches: [main]
+    paths:
+      - ".github/workflows/build-exe.yml"
+      - "packaging/**"
 permissions:
   contents: read
 jobs:
