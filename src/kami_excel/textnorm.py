@@ -5,6 +5,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 
 # --------------------------------------------------------------- full-width
 _ZEN_DIGITS = {0xFF10 + i: 0x30 + i for i in range(10)}
@@ -134,6 +135,23 @@ class ParsedNumber:
     changed: bool = True  # the text differs from a plain ASCII number
 
 
+def exact_excel_number(text: str) -> bool:
+    """Keep identifiers, underflow and over-precision values as text."""
+    if not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", text):
+        return False
+    unsigned = text.lstrip("+-")
+    integer = unsigned.partition(".")[0]
+    if len(integer) > 1 and integer.startswith("0"):
+        return False
+    if len(integer) > 15 or len(unsigned) > 340:
+        return False
+    significant = unsigned.replace(".", "").lstrip("0").rstrip("0")
+    if len(significant) > 15:
+        return False
+    number = Decimal(text)
+    return not number or (number.adjusted() >= -307 and Decimal(str(float(number))) == number)
+
+
 def parse_number_text(s: str) -> ParsedNumber | None:
     """Parse a *string* that represents one number.  Returns None if it is not
     exactly one number (with optional sign ▲/△, thousands commas, unit, footnote)."""
@@ -144,6 +162,8 @@ def parse_number_text(s: str) -> ParsedNumber | None:
     if not m:
         return None
     num = m.group("num").replace(",", "").replace(" ", "")
+    if not exact_excel_number(num):
+        return None
     val: float | int = float(num) if "." in num else int(num)
     if m.group("sign"):
         val = -val

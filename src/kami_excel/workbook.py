@@ -13,6 +13,8 @@ from xml.etree import ElementTree as ET
 from openpyxl import load_workbook
 from openpyxl.utils import column_index_from_string, get_column_letter
 
+from .textnorm import exact_excel_number
+
 Coord = tuple[int, int]  # (row, col), 1-based
 
 
@@ -308,12 +310,12 @@ def _decode(data: bytes) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-_PLAIN_NUM = re.compile(r"-?\d+(?:\.\d+)?")
+_PLAIN_NUM = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 
 
 def _csv_scalar(v: str):
     """CSV has no types: a plain ASCII number is a number; everything else stays text."""
-    if _PLAIN_NUM.fullmatch(v) and not (len(v) > 1 and v.startswith("0") and "." not in v):
+    if _PLAIN_NUM.fullmatch(v) and exact_excel_number(v):
         return float(v) if "." in v else int(v)
     return v
 

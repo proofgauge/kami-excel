@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import re
+import shutil
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,6 +24,7 @@ from .textnorm import (
 )
 from .totals import analyze_totals, num_of
 from .variants import find_variants
+from .textnorm import exact_excel_number
 from .workbook import Book, _blank, a1, a1_range, read_book
 
 
@@ -328,6 +330,10 @@ class _Fixer:
             vals = [r[j].value for r in tb.rows if not _blank(r[j].value)]
             ms = [self._PAIR.match(zen_to_han_number_text(v)) if isinstance(v, str) else None for v in vals]
             if vals and sum(1 for m in ms if m) / len(vals) >= 0.8:
+                if any(not exact_excel_number(x.replace(",", "")) for m in ms if m for x in m.groups()):
+                    self.warn("L1-07", tb.source, tb.headers[j], "桁数や先頭のゼロを保つため分割しなかった(要確認)", tb.headers[j])
+                    j += 1
+                    continue
                 h = tb.headers[j]
                 hm = re.match(r"^(.+?)[(（](.+)[)）]$", h)
                 h1, h2 = (hm.group(1), hm.group(2)) if hm else (h, f"{h}_括弧内")
@@ -721,8 +727,27 @@ def write_result(tables, note_rows, changes, warnings, out_dir, stem, write_csv:
                 w.writerow(["修正", c.rule, c.sheet, c.cell, c.action, c.before.replace("\n", "⏎"), c.after])
             for c in warnings:
                 w.writerow(["要確認", c.rule, c.sheet, c.cell, c.action, c.before.replace("\n", "⏎"), ""])
+        # A spreadsheet may be locked by another application. Make all
+        # backups before changing the first visible report.
+        previous = stage / "previous"
+        previous.mkdir()
         for path in targets:
-            (stage / path.name).replace(path)
+            if path.exists():
+                shutil.copy2(path, previous / path.name)
+                (stage / path.name).chmod(path.stat().st_mode & 0o777)
+        published = []
+        try:
+            for path in targets:
+                (stage / path.name).replace(path)
+                published.append(path)
+        except BaseException:
+            for path in reversed(published):
+                backup = previous / path.name
+                if backup.exists():
+                    backup.replace(path)
+                else:
+                    path.unlink(missing_ok=True)
+            raise
     return FixResult(xlsx, csvs, ch, tables, note_rows, changes, warnings)
 
 
