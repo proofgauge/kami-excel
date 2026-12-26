@@ -41,7 +41,8 @@ kami が勝手には統一しないためです(下の「表記ゆれ」を参�
   [スコアリング](https://github.com/digital-go-jp/machine_readability_rule/blob/main/docs/guides/scoring.md))
 
 各チェックの出典(PDF の頁と原文の引用)は [`docs/SOURCES.md`](docs/SOURCES.md) と `kami rules` に全部あります。
-引用箇所を照合するテストは `tests/test_sources.py` にあります。参照先の PDF を取得していない環境では、ページ本文と漢字表の照合はスキップされます。
+引用箇所を照合するテストは `tests/test_sources.py` にあります。未取得の資料だけをスキップします。
+`python scripts/fetch_refs.py` は Poppler の `pdftotext` を使います。資料の一部を取得できなければ終了コード1を返しますが、取得できた資料は検査できます。`python -m pytest -q -rs tests/test_sources.py` で未確認の資料名を確認してください。
 
 ### Harunobu との関係
 

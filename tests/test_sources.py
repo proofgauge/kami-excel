@@ -30,24 +30,58 @@ def test_all_rules_have_citations():
         assert r.citations and r.citations[0].source == "gyousei2026"
 
 
-@pytest.mark.skipif(not PAGES.exists(), reason="refs/ not downloaded (python scripts/fetch_refs.py)")
-def test_quotes_found_on_cited_pages():
-    pages = json.loads(PAGES.read_text(encoding="utf-8"))
-    for r in RULES.values():
-        for c in r.citations:
-            doc = pages["gyousei" if c.source == "gyousei2026" else "soumu"]
-            assert norm(c.quote) in norm(doc[c.page - 1]), (r.id, c.source, c.page)
+def document(key: str) -> list[str]:
+    pages = json.loads(PAGES.read_text(encoding="utf-8")) if PAGES.exists() else {}
+    if key not in pages:
+        pytest.skip(f"{key} unavailable (python scripts/fetch_refs.py)")
+    assert pages[key], f"No pages in {key}"
+    return pages[key]
 
 
-@pytest.mark.skipif(not PAGES.exists(), reason="refs/ not downloaded (python scripts/fetch_refs.py)")
+@pytest.mark.parametrize("key,source", [("gyousei", "gyousei2026"), ("soumu", "soumu2020")])
+def test_quotes_found_on_cited_pages(key, source):
+    doc = document(key)
+    citations = [(r.id, c) for r in RULES.values() for c in r.citations if c.source == source]
+    assert citations
+    for rule, c in citations:
+        assert 1 <= c.page <= len(doc), (rule, source, c.page)
+        assert norm(c.quote) in norm(doc[c.page - 1]), (rule, source, c.page)
+
+
 def test_old_kanji_table_matches_joyo_kanji_hyo():
-    """Every 旧字体→新字体 pair must appear as 「新(旧)」 in 常用漢字表 (平成22年内閣告示第2号) 本表."""
+    """Each old form must be listed beside its modern form in the official table."""
     from kami_excel.kyujitai import OLD_TO_NEW
-    pages = json.loads(PAGES.read_text(encoding="utf-8"))
-    if "joyo" not in pages:
-        pytest.skip("run scripts/fetch_refs.py again to fetch the 常用漢字表")
-    text = re.sub(r"\s+", "", "".join(pages["joyo"]).replace("\x0c", ""))
-    # the PDF text is NFKC-normalised by fetch_refs, which would fold some old forms; compare on the raw table instead
+    pages = document("joyo")
+    text = re.sub(r"\s+", "", "".join(pages).replace("\x0c", ""))
     assert len(OLD_TO_NEW) > 250
     missing = [(o, n) for o, n in OLD_TO_NEW.items() if f"{n}({o}" not in text]
     assert not missing, missing[:10]
+
+
+def test_partial_fetch_keeps_available_sources(tmp_path, monkeypatch, capsys):
+    from scripts import fetch_refs
+
+    monkeypatch.setattr(fetch_refs, "REFS", tmp_path)
+    (tmp_path / "pages.json").write_text('{"gyousei":["outdated"]}', encoding="utf-8")
+
+    def fake_get(key, url, work):
+        if key == "gyousei":
+            raise OSError("unavailable")
+        return [key, "", "p.3"]
+
+    monkeypatch.setattr(fetch_refs, "get_pages", fake_get)
+    assert fetch_refs.main() == 1
+    assert "gyousei" in capsys.readouterr().err
+    data = json.loads((tmp_path / "pages.json").read_text(encoding="utf-8"))
+    assert set(data) == {"soumu", "joyo"}
+    assert data["joyo"][2] == "p.3"
+
+
+def test_page_index_keeps_blank_pages(monkeypatch):
+    from types import SimpleNamespace
+
+    from scripts import fetch_refs
+
+    monkeypatch.setattr(fetch_refs.subprocess, "run", lambda *a, **k: SimpleNamespace(
+        stdout="１\f\f３\f".encode("utf-8")))
+    assert fetch_refs.extract(Path("dummy.pdf")) == ["1", "", "3"]

@@ -2,6 +2,8 @@
 for tests/test_sources.py.  Needs `pdftotext` (poppler-utils)."""
 import json
 import subprocess
+import sys
+import tempfile
 import unicodedata
 import urllib.request
 from pathlib import Path
@@ -14,22 +16,52 @@ DOCS = {
 }
 
 
-def main():
+def extract(pdf: Path) -> list[str]:
+    """Use Poppler's form-feed separators, retaining blank pages for citations."""
+    result = subprocess.run(
+        ["pdftotext", "-enc", "UTF-8", "-layout", str(pdf), "-"],
+        capture_output=True, check=True, timeout=120,
+    )
+    text = result.stdout.decode("utf-8").removesuffix("\f")
+    if not text.strip():
+        raise ValueError(f"No text in {pdf.name}")
+    return [unicodedata.normalize("NFKC", page) for page in text.split("\f")]
+
+
+def get_pages(key: str, url: str, work: Path) -> list[str]:
+    pdf = REFS / f"{key}.pdf"
+    if pdf.exists():
+        return extract(pdf)
+    temp = work / pdf.name
+    req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (kami-excel fetch_refs)"})
+    with urllib.request.urlopen(req, timeout=60) as response:
+        content = response.read()
+    if not content.startswith(b"%PDF-"):
+        raise ValueError("Expected PDF content")
+    temp.write_bytes(content)
+    pages = extract(temp)
+    temp.replace(pdf)
+    return pages
+
+
+def main() -> int:
     REFS.mkdir(exist_ok=True)
     pages = {}
-    for key, url in DOCS.items():
-        pdf = REFS / f"{key}.pdf"
-        if not pdf.exists():
-            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (kami-excel fetch_refs)"})
-            pdf.write_bytes(urllib.request.urlopen(req, timeout=60).read())
-        info = subprocess.run(["pdfinfo", str(pdf)], capture_output=True, text=True).stdout
-        n = int(next(l.split()[-1] for l in info.splitlines() if l.startswith("Pages:")))
-        pages[key] = [unicodedata.normalize("NFKC", subprocess.run(
-            ["pdftotext", "-f", str(p), "-l", str(p), "-layout", str(pdf), "-"],
-            capture_output=True, text=True).stdout) for p in range(1, n + 1)]
-        print(f"{key}: {n} pages")
-    (REFS / "pages.json").write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+    with tempfile.TemporaryDirectory(dir=REFS) as tmp:
+        work = Path(tmp)
+        for key, url in DOCS.items():
+            try:
+                pages[key] = get_pages(key, url, work)
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                print(f"{key}: {exc} ({url})", file=sys.stderr)
+                continue
+            print(f"{key}: {len(pages[key])} pages")
+        output = work / "pages.json"
+        output.write_text(json.dumps(pages, ensure_ascii=False), encoding="utf-8")
+        output.replace(REFS / output.name)
+    # Test the available documents and still signal missing evidence.
+    return 0 if len(pages) == len(DOCS) else 1
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
