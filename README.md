@@ -44,6 +44,23 @@ kami が勝手には統一しないためです(下の「表記ゆれ」を参�
 引用箇所を照合するテストは `tests/test_sources.py` にあります。未取得の資料だけをスキップします。
 `python scripts/fetch_refs.py` は Poppler の `pdftotext` を使います。資料の一部を取得できなければ終了コード1を返しますが、取得できた資料は検査できます。`python -m pytest -q -rs tests/test_sources.py` で未確認の資料名を確認してください。
 
+### 配点の照合を手元で再現する
+
+`python -m pip install -e ".[test]"` で準備し、デジタル庁が公開した
+[配点表の検証対象版](https://github.com/digital-go-jp/machine_readability_rule/blob/bf1ae3fd587528cd4390454cb2d9e3dccab86e1e/docs/rule_scoring_table.csv)
+を CSV として保存します。別の版も同じ列形式なら比較できます。
+
+```sh
+python scripts/check_scoring.py rule_scoring_table.csv
+```
+
+この版では、採点対象30件の ID・レベル・重大度・減点（強制0点を含む）が一致します。助言のみの K-01 と K-02 は対象外です。
+コマンドは手元の CSV だけを読みます。一致は終了コード0、値の差や ID の重複・過不足は1、読み取りや形式のエラーは2です。
+判定ロジックや PDF の引用文の正しさは、配点の一致からは判断できません。
+
+なお、同じ版の[公開ルール本文](https://github.com/digital-go-jp/machine_readability_rule/blob/bf1ae3fd587528cd4390454cb2d9e3dccab86e1e/machine-readability-rules.json)
+では L3-05 に「準する」とあります。kami に収録した PDF の引用は「準拠する」です。引用元の照合には上記の PDF 別テストを使ってください。
+
 ### Harunobu との関係
 
 Harunobu はデジタル庁が公開した採点ツールのサンプル実装です(コード MIT、ルール本文 PDL1.0)。採点はできますが修正はしません。
