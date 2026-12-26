@@ -9,15 +9,16 @@ import csv
 import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
-from .checks import OMISSION_MARKS, OTHER_RE, _is_total_row, is_key_column, kind_of
+from .checks import CATEGORICAL_SINGLES, OMISSION_MARKS, OTHER_RE, _is_total_row, is_key_column, kind_of
 from .layout import LogicalTable, NoteItem, analyze_layout, unit_of_part
 from .textnorm import (
     PREF_CODE, SPECIAL_ONLY, contains_wareki, fix_spacing, paren_seireki, is_cjk, parse_number_text, platform_chars, prefecture_official,
-    replace_platform_chars, spacing_problems, split_time_header, to_iso_if_date, wareki_to_seireki,
+    replace_platform_chars, spacing_problems, wide_columns, to_iso_if_date, wareki_to_seireki,
     zen_to_han_number_text,
 )
 from .totals import analyze_totals, num_of
@@ -49,6 +50,8 @@ class OutTable:
     headers: list[str]
     rows: list[list[OutCell]]
     source: str = ""
+    role: str = "data"
+    merge_blocker: str = ""
 
 
 @dataclass
@@ -114,6 +117,9 @@ class _Fixer:
             for t in lay.logical:
                 name = f"{sh.name}_表{t.index + 1}" if multi else sh.name
                 tables.append(self.table(t, name, [str(n.text) for n in t.notes_above]))
+        for tb in self.extra_tables:
+            self._note_columns(tb)
+            self._unique_headers(tb)
         return tables, notes
 
     # ------------------------------------------------------------------
@@ -148,7 +154,7 @@ class _Fixer:
                 for i in keep_rows]
         tb = OutTable(name, headers, rows, sh.name)
         self._formulas(tb, sh)
-        self._join_split_char_columns(tb)
+        self._join_split_char_columns(tb, sh)
         self._clean_text(tb)
         self._fill_omissions(tb)
         self._omission_marks(tb)
@@ -160,10 +166,13 @@ class _Fixer:
         self._prefectures(tb)
         self._variants(tb)
         self._format_memo(tb, sh)
-        self._note_columns(tb)
         self._totals(tb)
+        original = tb
         if self.melt:
             tb = self._melt(tb)
+        # Move footnotes with their cells before expanding them. A real
+        # source column may itself have a name ending in _注記.
+        self._note_columns(tb, at_end=tb is not original)
         self._unique_headers(tb)
         return tb
 
@@ -179,20 +188,22 @@ class _Fixer:
                     else:
                         self.warn("L2-06", sh.name, a1(*oc.coord), "計算結果が保存されていない数式のため、そのまま残した(要確認)", sh.raw(*oc.coord))
 
-    def _join_split_char_columns(self, tb: OutTable):
+    def _join_split_char_columns(self, tb: OutTable, sh):
         j = 0
         while j < len(tb.headers) - 1:
             if not (len(tb.headers[j]) == 1 and is_cjk(tb.headers[j])):
                 j += 1
                 continue
             k = j + 1
-            first = [r[j].value for r in tb.rows]
             while k < len(tb.headers) and len(tb.headers[k]) == 1 and is_cjk(tb.headers[k]):
-                col = [r[k].value for r in tb.rows]
-                if col != first and not all(_blank(v) for v in col):
+                # Equal numbers in neighbouring categories do not imply
+                # duplicated cells. Require an actual merge or blank filler.
+                if any(not _blank(r[k].value) and
+                       (not sh.merge_of(*r[k].coord) or sh.merge_of(*r[k].coord) != sh.merge_of(*r[j].coord))
+                       for r in tb.rows):
                     break
                 k += 1
-            if k - j >= 2:
+            if k - j >= 2 and not all(h in CATEGORICAL_SINGLES for h in tb.headers[j:k]):
                 joined = "".join(tb.headers[j:k])
                 self.log("L1-12", tb.source, f"{tb.headers[j]}…{tb.headers[k - 1]}", "1文字ずつ分かれた項目名を1つの列にまとめた",
                          "|".join(tb.headers[j:k]), joined)
@@ -427,13 +438,13 @@ class _Fixer:
             self.log("L3-06", tb.source, h, "都道府県コード(JIS X 0401)列を追加")
             return
 
-    def _variants(self, tb):
+    def _variants(self, tb, *, skip_columns: int = 0):
         """L2-04: unify variant spellings.  safe = auto; review = only with variants="all", else 要確認."""
         if self.variants == "off":
             return
         kinds = self._kinds(tb)
         for j, h in enumerate(tb.headers):
-            if kinds[j] != "label":
+            if j < skip_columns or kinds[j] != "label":
                 continue
             vals = [r[j].value for r in tb.rows]
             if sum(1 for v in vals if isinstance(v, str) and prefecture_official(v)) * 2 >= max(1, sum(1 for v in vals if v)):
@@ -481,7 +492,7 @@ class _Fixer:
                 self.warn("K-01", tb.source, where, f"合計・小計の{kind}「{f.label}」を明細と同じ表に残した({state}。分けるには kami fix --totals separate)")
         if move_rows:
             idx = [f.index for f in move_rows]
-            self.extra_tables.append(OutTable(f"{tb.name}_合計行"[:31], list(tb.headers), [tb.rows[i] for i in idx], tb.source))
+            self.extra_tables.append(OutTable(f"{tb.name}_合計行"[:31], list(tb.headers), [tb.rows[i] for i in idx], tb.source, role="total_rows"))
             for f in move_rows:
                 self.log("K-01", tb.source, a1(*tb.rows[f.index][0].coord) if tb.rows[f.index][0].coord else f"{f.index + 1}行目",
                          f"合計・小計の行「{f.label}」を「{tb.name}_合計行」シートへ分離(内訳の和と一致を確認済み)")
@@ -491,7 +502,7 @@ class _Fixer:
             ids = [j for j in range(len(tb.headers))
                    if not num_of_col(tb, j) or re.search(r"コード|番号|ID$|code", tb.headers[j], re.I)]
             keep = sorted(set(ids) | drop)
-            self.extra_tables.append(OutTable(f"{tb.name}_合計列"[:31], [tb.headers[j] for j in keep], [[r[j] for j in keep] for r in tb.rows], tb.source))
+            self.extra_tables.append(OutTable(f"{tb.name}_合計列"[:31], [tb.headers[j] for j in keep], [[r[j] for j in keep] for r in tb.rows], tb.source, role="total_columns"))
             for f in move_cols:
                 self.log("K-01", tb.source, tb.headers[f.index], f"合計の列「{f.label}」を「{tb.name}_合計列」シートへ分離(内訳の和と一致を確認済み)")
             tb.headers[:] = [h for j, h in enumerate(tb.headers) if j not in drop]
@@ -527,73 +538,71 @@ class _Fixer:
             self.log("L1-11", tb.source, "", f"色・太字で区別されていた{styled}行の情報を「書式メモ」列に文字で残した")
             self.warn("L1-11", tb.source, "", "色や太字の意味(例: 黄色=速報値)は機械には分からないため、書式メモを見て意味のある値に置き換えてください")
 
-    def _note_columns(self, tb):
-        j = 0
-        while j < len(tb.headers):
+    def _note_columns(self, tb, *, at_end=False):
+        # Keep the values of a pivoted table together, then append notes in
+        # the same order. Other tables keep the note beside the source cell.
+        end = len(tb.headers)
+        for j in reversed(range(end)):
             if any(r[j].note for r in tb.rows):
-                tb.headers.insert(j + 1, f"{tb.headers[j]}_注記")
+                dest = end if at_end else j + 1
+                tb.headers.insert(dest, f"{tb.headers[j]}_注記")
                 for r in tb.rows:
-                    r.insert(j + 1, OutCell(r[j].note or None))
-                j += 2
-                continue
-            j += 1
+                    r.insert(dest, OutCell(r[j].note or None))
 
     def _melt(self, tb: OutTable) -> OutTable:
-        times = {}
-        for j, h in enumerate(tb.headers):
-            base = re.sub(r"\(([^)]*)\)$", "", h)
-            st = split_time_header(base)
-            if st:
-                times[j] = st
-        if len(times) < 2:
+        plan = wide_columns(tb.headers)
+        if len(plan.columns) < 2:
             return tb
-        note_of = {}
-        for j in times:
-            if j + 1 < len(tb.headers) and tb.headers[j + 1] == f"{tb.headers[j]}_注記":
-                note_of[j] = j + 1
-        id_js = [j for j in range(len(tb.headers)) if j not in times and j not in note_of.values()]
-        rests = list(dict.fromkeys(rest for _, rest in times.values()))
-        units = {}
-        for j, (t, rest) in times.items():
-            m = re.search(r"\(([^)]*)\)$", tb.headers[j])
-            if m:
-                units.setdefault(rest, set()).add(m.group(1))
-        period_order = list(dict.fromkeys(t for t, _ in times.values()))
-        val_headers = []
-        for rest in rests:
-            name = rest or "値"
-            u = units.get(rest, set())
-            val_headers.append(f"{name}({u.pop()})" if len(u) == 1 else name)
-        has_notes = bool(note_of)
-        headers = [tb.headers[j] for j in id_js] + ["時点"] + val_headers + (["注記"] if has_notes else [])
+        location = "、".join(tb.headers[j] for j in plan.columns[:4])
+        if plan.conflict:
+            self.warn("L3-09", tb.source, location, f"{plan.conflict}。横持ちのまま残しました。項目名と単位を確認してください")
+            return tb
+
+        time_ids = set(plan.columns)
+        id_js = [j for j in range(len(tb.headers)) if j not in time_ids]
+        periods = list(dict.fromkeys(period for period, _ in plan.source))
+        if len(periods) * len(tb.rows) >= 1048576:
+            self.warn("L3-09", tb.source, location, "縦持ちにすると Excel の行数上限を超えるため横持ちのまま残しました")
+            return tb
+        values = [f"{measure or '値'}{unit}" for measure, unit in plan.units.items()]
+        headers = [tb.headers[j] for j in id_js] + ["時点"] + values
         rows = []
         for r in tb.rows:
-            for period in period_order:
-                vals, notes = [], []
-                for rest in rests:
-                    j = next((j for j, tr in times.items() if tr == (period, rest)), None)
-                    vals.append(r[j] if j is not None else OutCell(None))
-                    if j in note_of and r[note_of[j]].value:
-                        notes.append(_s(r[note_of[j]].value))
-                rows.append([r[j] for j in id_js] + [OutCell(period)] + vals + ([OutCell(" ".join(notes) or None)] if has_notes else []))
-        self.log("L3-09", tb.source, ", ".join(tb.headers[j] for j in list(times)[:3]) + " …",
-                 f"横持ち({len(times)}列)を縦持ちに変換", f"{len(tb.rows)}行×{len(tb.headers)}列", f"{len(rows)}行×{len(headers)}列")
+            for period in periods:
+                out = [r[j] for j in id_js] + [OutCell(period)]
+                for measure in plan.units:
+                    j = plan.source.get((period, measure))
+                    out.append(r[j] if j is not None else OutCell(None))
+                rows.append(out)
+        self.log("L3-09", tb.source, location, f"横持ち({len(plan.columns)}列)を縦持ちに変換",
+                 f"{len(tb.rows)}行×{len(tb.headers)}列", f"{len(rows)}行×{len(headers)}列")
         return OutTable(tb.name, headers, rows, tb.source)
 
     def _unique_headers(self, tb):
-        seen = {}
-        for j, h in enumerate(tb.headers):
-            if not h:
-                h = f"項目名なし_{get_column_letter(j + 1)}"
-                tb.headers[j] = h
-                self.warn("L1-05", tb.source, get_column_letter(j + 1) + "列", "項目名がないため仮の名前を付けた(要確認)")
-            if h in seen:
-                seen[h] += 1
-                new = f"{h}_{seen[h]}"
-                self.log("L2-03", tb.source, h, "重複する項目名に番号を付けた", h, new)
-                tb.headers[j] = new
+        # Reserve real headings first. A generated "料金_2" must not steal
+        # an existing heading later in the row.
+        reserved = set(tb.headers)
+        used = set()
+        next_suffix = {}
+        for j, original in enumerate(tb.headers):
+            base = original or f"項目名なし_{get_column_letter(j + 1)}"
+            if original and base not in used:
+                used.add(base)
+                continue
+            candidate = base
+            number = next_suffix.get(base, 2)
+            while candidate in reserved:
+                candidate = f"{base}_{number}"
+                number += 1
+            reserved.add(candidate)
+            next_suffix[base] = number
+            tb.headers[j] = candidate
+            if original:
+                self.log("L2-03", tb.source, original, "重複する項目名に番号を付けた", original, candidate)
+                tb.merge_blocker = f"項目名「{original}」が重複し、自動で付けた番号では列の対応を判断できません"
             else:
-                seen[h] = 1
+                self.warn("L1-05", tb.source, get_column_letter(j + 1) + "列", f"項目名がないため仮の名前「{candidate}」を付けた(要確認)")
+                tb.merge_blocker = f"項目名「{candidate}」は仮名で、列の対応を判断できません"
 
 
 def num_of_col(tb: OutTable, j: int) -> bool:
@@ -618,63 +627,102 @@ def build_tables(path, drop_hidden: bool = False, melt: bool = True, variants: s
     return fx, tables, note_rows
 
 
-def write_result(tables, note_rows, changes, warnings, out_dir, stem, write_csv: bool = True, notes: str = "sheet") -> FixResult:
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
-    wb = Workbook()
-    wb.remove(wb.active)
-    used = set()
-    csvs = []
+def _sheet_names(tables, *, notes_csv: bool):
+    """Allocate sheet names and their CSV names together, including Windows case folding."""
+    used = {"changes"}
+    if notes_csv:
+        used.add("notes")
     for tb in tables:
-        nm = _BAD.sub("_", tb.name)[:31] or "data"
-        while nm in used:
-            nm = (nm[:28] + f"_{len(used)}")[:31]
-        used.add(nm)
-        ws = wb.create_sheet(nm)
-        ws.append(tb.headers)
-        for r in tb.rows:
-            ws.append([_cell_out(oc.value) for oc in r])
-        for i, r in enumerate(tb.rows, start=2):
-            for j, oc in enumerate(r, start=1):
-                cell = ws.cell(i, j)
-                if isinstance(cell.value, str) and cell.value.startswith("="):
-                    cell.data_type = "s"
-                if oc.fmt and isinstance(cell.value, (int, float)):
-                    cell.number_format = oc.fmt
-        _style(ws)
-        _autosize(ws)
-        if write_csv:
-            p = out / f"{stem}_{nm}.csv"
-            with open(p, "w", newline="", encoding="utf-8-sig") as f:
-                w = csv.writer(f, quoting=csv.QUOTE_MINIMAL)
-                w.writerow(tb.headers)
-                for r in tb.rows:
-                    w.writerow(["" if oc.value is None else _cell_out(oc.value) for oc in r])
-            csvs.append(p)
-    if note_rows and notes == "sheet":
-        ws = wb.create_sheet("注記")
-        ws.append(["元シート", "元セル", "種類", "内容"])
-        for n in note_rows:
-            ws.append(list(n))
-        _style(ws)
-        _autosize(ws)
-    elif note_rows:
-        with open(out / f"{stem}_notes.csv", "w", newline="", encoding="utf-8-sig") as f:
-            w = csv.writer(f)
-            w.writerow(["元シート", "元セル", "種類", "内容"])
-            w.writerows(note_rows)
-    if not wb.sheetnames:
-        wb.create_sheet("data")
+        base = _BAD.sub("_", tb.name)[:31] or "data"
+        name = base
+        i = 2
+        while name.casefold() in used:
+            suffix = f"_{i}"
+            name = base[:31 - len(suffix)] + suffix
+            i += 1
+        used.add(name.casefold())
+        yield name
+
+
+def _append(ws, row_number, values):
+    if len(values) > 16384 or row_number > 1048576:
+        raise ValueError(f"「{ws.title}」が Excel の行数または列数の上限を超えます。入力を分割してください")
+    if any(isinstance(v, str) and len(v) > 32767 for v in values):
+        raise ValueError(f"「{ws.title}」に Excel の上限（1セル32,767文字）を超える文字列があります")
+    ws.append(values)
+    # Use literal cells even for headings, source labels and notes. openpyxl
+    # infers formulas and errors from leading "=" and special text like "#N/A".
+    for j, v in enumerate(values, start=1):
+        if isinstance(v, str):
+            ws.cell(row_number, j).data_type = "s"
+
+
+def write_result(tables, note_rows, changes, warnings, out_dir, stem, write_csv: bool = True,
+                 notes: str = "sheet", *, inputs=()) -> FixResult:
+    if not stem or "/" in stem or "\\" in stem or Path(stem).drive or stem in (".", ".."):
+        raise ValueError("出力名にはフォルダを含めずファイル名だけを指定してください")
+    out = Path(out_dir)
+    notes_csv = bool(note_rows) and notes != "sheet"
+    names = list(_sheet_names(tables, notes_csv=notes_csv))
+    csvs = [out / f"{stem}_{name}.csv" for name in names] if write_csv else []
     xlsx = out / f"{stem}_tidy.xlsx"
-    wb.save(xlsx)
     ch = out / f"{stem}_changes.csv"
-    with open(ch, "w", newline="", encoding="utf-8-sig") as f:
-        w = csv.writer(f)
-        w.writerow(["種別", "ルール", "シート", "セル", "内容", "変更前", "変更後"])
-        for c in changes:
-            w.writerow(["修正", c.rule, c.sheet, c.cell, c.action, c.before.replace("\n", "⏎"), c.after])
-        for c in warnings:
-            w.writerow(["要確認", c.rule, c.sheet, c.cell, c.action, c.before.replace("\n", "⏎"), ""])
+    targets = [xlsx, ch, *csvs]
+    if notes_csv:
+        targets.append(out / f"{stem}_notes.csv")
+    for path in targets:
+        if path.is_symlink() or (path.exists() and
+                (not path.is_file() or any(path.samefile(p) for p in inputs))):
+            raise ValueError(f"「{path.name}」に安全に保存できません。入力と別の出力先を指定してください")
+
+    out.mkdir(parents=True, exist_ok=True)
+    # Finish serializing all files first. A bad cell in a later worksheet
+    # should not replace a previous run's good CSV files.
+    with TemporaryDirectory(dir=out) as tmp:
+        stage = Path(tmp)
+        wb = Workbook()
+        wb.remove(wb.active)
+        for tb, name in zip(tables, names):
+            ws = wb.create_sheet(name)
+            _append(ws, 1, tb.headers)
+            for i, row in enumerate(tb.rows, start=2):
+                _append(ws, i, [_cell_out(oc.value) for oc in row])
+                for j, oc in enumerate(row, start=1):
+                    if oc.fmt and isinstance(oc.value, (int, float)):
+                        ws.cell(i, j).number_format = oc.fmt
+            _style(ws)
+            _autosize(ws)
+            if write_csv:
+                with open(stage / f"{stem}_{name}.csv", "w", newline="", encoding="utf-8-sig") as f:
+                    w = csv.writer(f)
+                    w.writerow(tb.headers)
+                    for row in tb.rows:
+                        w.writerow([_cell_out(oc.value) for oc in row])
+        note_headers = ["元シート", "元セル", "種類", "内容"]
+        if note_rows and notes == "sheet":
+            ws = wb.create_sheet("注記")
+            _append(ws, 1, note_headers)
+            for i, n in enumerate(note_rows, start=2):
+                _append(ws, i, list(n))
+            _style(ws)
+            _autosize(ws)
+        elif notes_csv:
+            with open(stage / f"{stem}_notes.csv", "w", newline="", encoding="utf-8-sig") as f:
+                w = csv.writer(f)
+                w.writerow(note_headers)
+                w.writerows(note_rows)
+        if not wb.sheetnames:
+            wb.create_sheet("data")
+        wb.save(stage / xlsx.name)
+        with open(stage / ch.name, "w", newline="", encoding="utf-8-sig") as f:
+            w = csv.writer(f)
+            w.writerow(["種別", "ルール", "シート", "セル", "内容", "変更前", "変更後"])
+            for c in changes:
+                w.writerow(["修正", c.rule, c.sheet, c.cell, c.action, c.before.replace("\n", "⏎"), c.after])
+            for c in warnings:
+                w.writerow(["要確認", c.rule, c.sheet, c.cell, c.action, c.before.replace("\n", "⏎"), ""])
+        for path in targets:
+            (stage / path.name).replace(path)
     return FixResult(xlsx, csvs, ch, tables, note_rows, changes, warnings)
 
 
@@ -686,7 +734,7 @@ def fix(path, out_dir, drop_hidden: bool = False, melt: bool = True, write_csv: 
     totals: "flag" (default; leave total rows/columns, report them), "separate" (move verified ones to their own
     sheets), "off"."""
     fx, tables, note_rows = build_tables(path, drop_hidden, melt, variants, totals)
-    return write_result(tables, note_rows, fx.changes, fx.warnings, out_dir, Path(path).stem, write_csv, notes)
+    return write_result(tables, note_rows, fx.changes, fx.warnings, out_dir, Path(path).stem, write_csv, notes, inputs=[path])
 
 
 def _style(ws):

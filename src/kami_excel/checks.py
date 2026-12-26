@@ -12,7 +12,7 @@ from .variants import column_is_answer_like, find_variants
 from .textnorm import (
     SPECIAL_ONLY, contains_wareki, is_date_like, paren_seireki, is_cjk, is_number_like, is_two_digit_year_date, is_year_like,
     numeric_tokens, parse_number_text, zen_to_han_number_text, platform_chars, prefecture_official, spacing_problems, fix_spacing, replace_platform_chars,
-    split_time_header,
+    wide_columns,
 )
 from .workbook import Book, Sheet, _blank, a1, a1_range, read_book
 
@@ -377,12 +377,14 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
                 _add(d, "L3-06", name, t.columns[j].header or "",
                      f"都道府県名が略称や不正確な表記です(例:「{abbrev[0].strip()}」)。正式名称に直し、都道府県コード列を追加します。", True)
     # L3-09 wide format ------------------------------------------------------
-    timecols = [c for c in t.columns if split_time_header(re.sub(r"\([^)]*\)$", "", c.header))]
-    if len(timecols) >= 2:
-        d.evaluated.add("L3-09")
-        d.evaluated.add("L3-05")
-        _add(d, "L3-09", name, ", ".join(c.header for c in timecols[:4]) + (" …" if len(timecols) > 4 else ""),
-             f"年・年度が{len(timecols)}列に横に並んでいます(横持ち)。「時点」列を持つ縦持ちに変換します。", True)
+    headers = [f"{c.header}({c.unit})" if c.unit else c.header for c in t.columns]
+    plan = wide_columns(headers)
+    if len(plan.columns) >= 2:
+        d.evaluated.update({"L3-09", "L3-05"})
+        location = "、".join(headers[j] for j in plan.columns[:4]) + (" …" if len(plan.columns) > 4 else "")
+        message = (f"{plan.conflict}。縦持ち変換を保留します。項目名と単位を確認してください。"
+                   if plan.conflict else f"年・年度が{len(plan.columns)}列に横に並んでいます(横持ち)。「時点」列を持つ縦持ちに変換します。")
+        _add(d, "L3-09", name, location, message, not plan.conflict)
     elif t.columns:
         d.evaluated.add("L3-09")
 

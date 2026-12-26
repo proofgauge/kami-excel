@@ -258,6 +258,40 @@ def split_time_header(h: str):
     return None
 
 
+@dataclass
+class WideColumns:
+    """A one-to-one mapping from (period, measure) to an input column."""
+    columns: list[int]
+    source: dict[tuple[str, str], int]
+    units: dict[str, str]
+    conflict: str = ""
+
+
+def wide_columns(headers: list[str]) -> WideColumns:
+    """Plan a pivot without guessing which measurement or unit a value belongs to."""
+    plan = WideColumns([], {}, {})
+    for j, header in enumerate(headers):
+        suffix = re.search(r"\(([^()]*)\)$", header)
+        pair = split_time_header(header[:suffix.start()] if suffix else header)
+        if pair is None:
+            continue
+        plan.columns.append(j)
+        period, measure = pair
+        unit = suffix.group(0) if suffix else ""
+        if plan.conflict:
+            continue
+        if pair in plan.source:
+            other = headers[plan.source[pair]]
+            plan.conflict = f"「{other}」と「{header}」の時点・項目が重複しています"
+        elif measure in plan.units and plan.units[measure] != unit:
+            first = plan.units[measure] or "単位なし"
+            plan.conflict = f"「{measure or '値'}」の単位が揃っていません（{first}、{unit or '単位なし'}）"
+        else:
+            plan.source[pair] = j
+            plan.units[measure] = unit
+    return plan
+
+
 # --------------------------------------------------------------- 都道府県 (JIS X 0401 codes)
 PREFECTURES = [
     "北海道", "青森県", "岩手県", "宮城県", "秋田県", "山形県", "福島県", "茨城県", "栃木県", "群馬県", "埼玉県",

@@ -210,7 +210,7 @@ def _read_xlsx(p: Path) -> Book:
                 coord = (cell.row, cell.column)
                 if v is not None:
                     sh.values[coord] = v
-                    if cell.data_type == "f" or (isinstance(v, str) and v.startswith("=")):
+                    if cell.data_type == "f":
                         sh.formulas.add(coord)
                         sh.cached[coord] = wsc.cell(cell.row, cell.column).value
                 if isinstance(v, (int, float)) and not isinstance(v, bool) and cell.number_format not in ("General", "@"):
