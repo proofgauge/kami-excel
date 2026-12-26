@@ -66,8 +66,22 @@ python scripts/check_scoring.py rule_scoring_table.csv
 コマンドは手元の CSV だけを読みます。一致は終了コード0、値の差や ID の重複・過不足は1、読み取りや形式のエラーは2です。
 判定ロジックや PDF の引用文の正しさは、配点の一致からは判断できません。
 
-なお、同じ版の[公開ルール本文](https://github.com/digital-go-jp/machine_readability_rule/blob/bf1ae3fd587528cd4390454cb2d9e3dccab86e1e/machine-readability-rules.json)
-では L3-05 に「準する」とあります。kami に収録した PDF の引用は「準拠する」です。引用元の照合には上記の PDF 別テストを使ってください。
+### ルール本文の差を調べる
+
+同じ版の[公開ルール本文](https://github.com/digital-go-jp/machine_readability_rule/blob/bf1ae3fd587528cd4390454cb2d9e3dccab86e1e/machine-readability-rules.json)
+を UTF-8 の JSON で保存し、次のコマンドを実行します。
+
+```sh
+python scripts/check_rule_quotes.py machine-readability-rules.json --json
+```
+
+ID ごとにレベルと引用文を確認します。空白を取り除き、Unicode の NFKC 正規化をしたうえで、引用文が説明に含まれるかを検査します。
+ファイルの上限は 4 MiB です。終了コードは一致が 0、差異が 1、入力のエラーが 2 です。本文やファイルの中身は出力しません。
+
+上記の版では 30 件中 29 件が一致します。L3-05 は JSON が「準する」、kami の引用が「準拠する」で終了コードは 1 です。
+[デジタル庁の会議資料 4-2](https://www.digital.go.jp/councils/social-promotion-executive/256dcba6-b936-4031-b88d-3abb27e27f9b) の案の 24 ページでは、
+画面上で「準拠する」と読める箇所がテキスト抽出時に「準 する」となりました。欠けた文字を自動補完すると差異を見逃すため、そのまま報告します。
+決定版のページ確認には決定版の PDF が必要です。会議資料の案や JSON を代用していません。
 
 ### Harunobu との関係
 

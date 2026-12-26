@@ -9,8 +9,9 @@ JOYO = {
 }
 L = []
 L.append("# SOURCES — 根拠資料と引用\n")
-L.append("kami のすべてのチェックは、下記の公開資料の該当箇所に基づきます。引用はすべて実際に開いた PDF から取り、")
-L.append("`tests/test_sources.py` で「引用文が記載ページに実在するか」を自動照合しています(PDF 本体は再配布せず `refs/` に保存、gitignore 済み。`python scripts/fetch_refs.py` で取得)。")
+L.append("以下は各チェックの引用元と、初回調査時の記録です。現在のリンクや PDF での照合状況は取得時期により変わります。")
+L.append("`python scripts/fetch_refs.py` で取得した資料だけを `tests/test_sources.py` でページ別に照合できます。未取得の資料はスキップされます。")
+L.append("PDF は `refs/` に保存し、再配布しません。配点表や JSON との照合は別の検査です。")
 L.append("この文書は `python scripts/make_sources_md.py` で `rules.py` から生成しています。\n")
 L.append("引用は Unicode NFKC 正規化後の文字列です(PDF が全角数字・全角括弧や CJK 部首互換文字 U+2EC4「⻄」などを使っているため)。照合時は空白・改行を無視します。\n")
 L.append("## 資料\n")
