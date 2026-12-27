@@ -19,6 +19,11 @@ def zen_to_han_number_text(s: str) -> str:
     return s.translate(_ZEN_DIGITS).translate(_ZEN_ALPHA).translate(_ZEN_NUM_PUNCT)
 
 
+def identifier_header(h: str) -> bool:
+    """Do not infer membership or sequence numbers from adjacent records."""
+    return bool(re.search(r"コード|番号|識別子|code|(?:No\.?|ID)(?:$|[ _(])", zen_to_han_number_text(h), re.I))
+
+
 def has_zenkaku_digit(s: str) -> bool:
     return any(0xFF10 <= ord(ch) <= 0xFF19 for ch in s)
 
@@ -152,6 +157,20 @@ def exact_excel_number(text: str) -> bool:
     return not number or (number.adjusted() >= -307 and Decimal(str(float(number))) == number)
 
 
+def _number_unit(m: re.Match) -> str:
+    return m.group("unit") or ("円" if m.group("yen") else "")
+
+
+def number_text_unit(s: str) -> str | None:
+    """Recognize a numeric token without deciding whether Excel can store it.
+
+    None means not a number, "" a number without a unit. Leading zeroes and
+    precision belong to the original record even when conversion is unsafe.
+    """
+    m = _NUM_RE.match(zen_to_han_number_text(s).strip())
+    return _number_unit(m) if m else None
+
+
 def parse_number_text(s: str) -> ParsedNumber | None:
     """Parse a *string* that represents one number.  Returns None if it is not
     exactly one number (with optional sign ▲/△, thousands commas, unit, footnote)."""
@@ -167,11 +186,8 @@ def parse_number_text(s: str) -> ParsedNumber | None:
     val: float | int = float(num) if "." in num else int(num)
     if m.group("sign"):
         val = -val
-    unit = m.group("unit") or ("円" if m.group("yen") else "")
-    if unit == "％":
-        unit = "%"
     note = " ".join(x for x in (m.group("pre"), m.group("foot")) if x)
-    return ParsedNumber(val, unit, note)
+    return ParsedNumber(val, _number_unit(m), note)
 
 
 def is_number_like(v) -> bool:

@@ -15,8 +15,11 @@ from tempfile import TemporaryDirectory
 from openpyxl import Workbook
 from openpyxl.utils import get_column_letter
 
-from .checks import CATEGORICAL_SINGLES, OMISSION_MARKS, OTHER_RE, _is_total_row, is_key_column, kind_of
-from .layout import LogicalTable, NoteItem, analyze_layout, unit_of_part
+from .checks import (
+    CATEGORICAL_SINGLES, MARK_REVIEW, OMISSION_MARKS, OTHER_RE, Review, _is_total_row,
+    column_kind, is_key_column, kind_of, record_reviews, unit_plan, with_note_unit,
+)
+from .layout import LogicalTable, analyze_layout, header_units, note_unit
 from .textnorm import (
     PREF_CODE, SPECIAL_ONLY, contains_wareki, fix_spacing, paren_seireki, is_cjk, parse_number_text, platform_chars, prefecture_official,
     replace_platform_chars, spacing_problems, wide_columns, to_iso_if_date, wareki_to_seireki,
@@ -24,16 +27,11 @@ from .textnorm import (
 )
 from .totals import analyze_totals, num_of
 from .variants import find_variants
-from .textnorm import exact_excel_number
 from .workbook import Book, _blank, a1, a1_range, read_book
 
 
 @dataclass
-class Change:
-    rule: str
-    sheet: str
-    cell: str
-    action: str
+class Change(Review):
     before: str = ""
     after: str = ""
 
@@ -44,6 +42,7 @@ class OutCell:
     coord: tuple[int, int] | None = None
     note: str = ""
     fmt: str = ""
+    preserve: bool = False  # identifiers and columns with a unit conflict
 
 
 @dataclass
@@ -54,6 +53,10 @@ class OutTable:
     source: str = ""
     role: str = "data"
     merge_blocker: str = ""
+
+    def preserved(self, j: int) -> bool:
+        # The flag travels with the source cells when other columns split or move.
+        return bool(self.rows and self.rows[0][j].preserve)
 
 
 @dataclass
@@ -118,14 +121,14 @@ class _Fixer:
                 self.log("L1-02", sh.name, "", f"1シートの{len(lay.logical)}個の表を別々のシートに分割")
             for t in lay.logical:
                 name = f"{sh.name}_表{t.index + 1}" if multi else sh.name
-                tables.append(self.table(t, name, [str(n.text) for n in t.notes_above]))
+                tables.append(self.table(t, name))
         for tb in self.extra_tables:
             self._note_columns(tb)
             self._unique_headers(tb)
         return tables, notes
 
     # ------------------------------------------------------------------
-    def table(self, t: LogicalTable, name: str, unit_notes: list[str]) -> OutTable:
+    def table(self, t: LogicalTable, name: str) -> OutTable:
         sh = t.sheet
         reg = t.region
         for r in reg.blank_rows:
@@ -139,36 +142,46 @@ class _Fixer:
         cols = list(t.columns)
         keep_rows = [i for i, r in enumerate(t.row_ids) if not (self.drop_hidden and r in sh.hidden_rows)]
         keep_cols = [j for j, c in enumerate(cols) if not (self.drop_hidden and c.sheet_col in sh.hidden_cols)]
-        headers = []
+        kinds = [column_kind(t, j) for j in range(len(cols))]
+        _, conflicts = unit_plan(t, kinds)
+        for rule, coord, reason in record_reviews(t, kinds):
+            if self.drop_hidden and (coord[0] in sh.hidden_rows or coord[1] in sh.hidden_cols):
+                continue
+            self.warn(rule, sh.name, a1(*coord), reason)
         for j in keep_cols:
             c = cols[j]
-            h = c.header
-            if c.unit:
-                h = f"{h}({c.unit})"
+            h = c.label
+            if j in conflicts:
+                reason = conflicts[j]
+                if self.totals != "off":
+                    reason += "。この表の合計の検算と分離も保留します"
+                self.warn("L2-01", sh.name, a1(*c.header_coords[0]), reason)
             raw = "/".join(_s(x) for x in c.raw_parts if x is not None)
             if len(t.header_row_ids) > 1 and len([p for p in c.raw_parts if not _blank(p)]) > 1:
                 self.log("L2-03", sh.name, get_column_letter(c.sheet_col) + "列", "複数行の項目名を1行にまとめた", raw, h)
             elif raw and raw != h:
                 rule = "L1-08" if platform_chars(raw) else ("L3-05" if wareki_to_seireki(fix_spacing(raw)) else "L1-06")
                 self.log(rule, sh.name, a1(*c.header_coords[-1]), "項目名を整形", raw, h)
-            headers.append(h)
-        rows = [[OutCell(t.rows[i][j].value, t.rows[i][j].coord, fmt=sh.number_formats.get(t.rows[i][j].coord, "")) for j in keep_cols]
+        rows = [[OutCell(t.rows[i][j].value, t.rows[i][j].coord,
+                         fmt=sh.number_formats.get(t.rows[i][j].coord, ""),
+                         preserve=j in conflicts or kinds[j] == "code") for j in keep_cols]
                 for i in keep_rows]
-        tb = OutTable(name, headers, rows, sh.name)
+        tb = OutTable(name, [cols[j].label for j in keep_cols], rows, sh.name)
+        tb.merge_blocker = next((conflicts[j] for j in keep_cols if j in conflicts), "")
         self._formulas(tb, sh)
         self._join_split_char_columns(tb, sh)
         self._clean_text(tb)
         self._fill_omissions(tb)
         self._omission_marks(tb)
-        self._units_from_notes(tb, unit_notes)
-        self._numbers(tb)
+        self._numbers(tb, note_unit(t))
         self._multi_numbers(tb)
         self._other_detail(tb)
         self._wareki(tb)
         self._prefectures(tb)
         self._variants(tb)
         self._format_memo(tb, sh)
-        self._totals(tb)
+        if not tb.merge_blocker:
+            self._totals(tb)
         original = tb
         if self.melt:
             tb = self._melt(tb)
@@ -193,11 +206,11 @@ class _Fixer:
     def _join_split_char_columns(self, tb: OutTable, sh):
         j = 0
         while j < len(tb.headers) - 1:
-            if not (len(tb.headers[j]) == 1 and is_cjk(tb.headers[j])):
+            if tb.preserved(j) or not (len(tb.headers[j]) == 1 and is_cjk(tb.headers[j])):
                 j += 1
                 continue
             k = j + 1
-            while k < len(tb.headers) and len(tb.headers[k]) == 1 and is_cjk(tb.headers[k]):
+            while k < len(tb.headers) and not tb.preserved(k) and len(tb.headers[k]) == 1 and is_cjk(tb.headers[k]):
                 # Equal numbers in neighbouring categories do not imply
                 # duplicated cells. Require an actual merge or blank filler.
                 if any(not _blank(r[k].value) and
@@ -218,7 +231,7 @@ class _Fixer:
         for row in tb.rows:
             for oc in row:
                 v = oc.value
-                if not isinstance(v, str):
+                if oc.preserve or not isinstance(v, str):
                     continue
                 cell = a1(*oc.coord) if oc.coord else ""
                 if platform_chars(v):
@@ -235,19 +248,24 @@ class _Fixer:
         for j, k in enumerate(self._kinds(tb)):
             if k not in ("label", "code", "time"):
                 continue
-            for i in range(1, len(tb.rows)):
-                oc = tb.rows[i][j]
+            for i, row in enumerate(tb.rows):
+                oc = row[j]
                 if isinstance(oc.value, str) and oc.value.strip() in OMISSION_MARKS:
                     before = oc.value
-                    oc.value = tb.rows[i - 1][j].value
+                    previous = tb.rows[i - 1][j].value if i else None
+                    if _blank(previous) or (isinstance(previous, str) and previous.strip() in OMISSION_MARKS):
+                        self.warn("L2-02", tb.source, a1(*oc.coord), MARK_REVIEW)
+                        continue
+                    oc.value = previous
                     self.log("L2-02", tb.source, a1(*oc.coord), "省略記号を上の行の値に置換", before, oc.value)
 
     def _kinds(self, tb):
-        return [kind_of(h, [r[j].value for r in tb.rows]) for j, h in enumerate(tb.headers)]
+        kinds = [kind_of(h, [r[j].value for r in tb.rows]) for j, h in enumerate(tb.headers)]
+        return ["conflict" if tb.preserved(j) and k != "code" else k for j, k in enumerate(kinds)]
 
     def _fill_omissions(self, tb):
         kinds = self._kinds(tb)
-        first_num = next((j for j, k in enumerate(kinds) if k == "numeric"), len(kinds))
+        first_num = next((j for j, k in enumerate(kinds) if k in ("numeric", "conflict")), len(kinds))
         for j in range(first_num):
             if not is_key_column(kinds[j], [r[j].value for r in tb.rows]):
                 continue
@@ -255,13 +273,8 @@ class _Fixer:
             for row in tb.rows:
                 oc = row[j]
                 v = oc.value
-                has_data = any(not _blank(x.value) for x in row[j + 1:])
                 child = j + 1 < len(row) and kinds[j + 1] in ("label", "code", "time") and not _blank(row[j + 1].value)
-                has_data = has_data and child
-                if False:
-                    oc.value = prev_row[j].value
-                    self.log("L2-02", tb.source, a1(*oc.coord), "省略記号を上の行の値に置換", v, oc.value)
-                elif prev_row is not None and _blank(v) and has_data and not _is_total_row(row, j):
+                if prev_row is not None and _blank(v) and child and not _is_total_row(row, j):
                     same_left = all(row[i].value == prev_row[i].value for i in range(j))
                     if same_left:
                         oc.value = prev_row[j].value
@@ -271,26 +284,16 @@ class _Fixer:
                 if not _blank(oc.value):
                     prev_row = row
 
-    def _units_from_notes(self, tb, unit_notes):
-        units = set()
-        for s in unit_notes:
-            for m in re.finditer(r"単位\s*[:：]\s*([^\s)）、,]+)", zen_to_han_number_text(s)):
-                u = unit_of_part(m.group(1))
-                if u:
-                    units.add(u)
-        if len(units) != 1:
-            return
-        u = units.pop()
-        for j, k in enumerate(self._kinds(tb)):
-            if k == "numeric" and not re.search(r"\([^)]*\)$", tb.headers[j]) and not re.search(r"率|割合|%", tb.headers[j]):
-                new = f"{tb.headers[j]}({u})"
-                self.log("L3-04", tb.source, tb.headers[j], "欄外の「単位」注記を項目名に反映", tb.headers[j], new)
-                tb.headers[j] = new
-
-    def _numbers(self, tb):
+    def _numbers(self, tb, fallback: str):
         for j, k in enumerate(self._kinds(tb)):
             if k != "numeric":
                 continue
+            # Add the unit only once, after split headings have been reassembled.
+            h = tb.headers[j]
+            named = with_note_unit(h, k, fallback)
+            if h != named:
+                self.log("L3-04", tb.source, h, "欄外の「単位」注記を項目名に反映", h, named)
+                tb.headers[j] = named
             parsed = {}
             for i, row in enumerate(tb.rows):
                 v = row[j].value
@@ -313,7 +316,7 @@ class _Fixer:
                 self.log("L2-01", tb.source, a1(*oc.coord), "文字列の数値を数値に変換" + ("(注記は別列へ)" if p.note else ""), before, p.value)
             if len(units) == 1:
                 u = units.pop()
-                if f"({u})" not in tb.headers[j]:
+                if u not in header_units(tb.headers[j]):
                     new = f"{tb.headers[j]}({u})"
                     self.log("L3-04", tb.source, tb.headers[j], "セル内の単位を項目名へ移した", tb.headers[j], new)
                     tb.headers[j] = new
@@ -327,11 +330,15 @@ class _Fixer:
     def _multi_numbers(self, tb):
         j = 0
         while j < len(tb.headers):
+            if tb.preserved(j):
+                j += 1
+                continue
             vals = [r[j].value for r in tb.rows if not _blank(r[j].value)]
             ms = [self._PAIR.match(zen_to_han_number_text(v)) if isinstance(v, str) else None for v in vals]
             if vals and sum(1 for m in ms if m) / len(vals) >= 0.8:
-                if any(not exact_excel_number(x.replace(",", "")) for m in ms if m for x in m.groups()):
-                    self.warn("L1-07", tb.source, tb.headers[j], "桁数や先頭のゼロを保つため分割しなかった(要確認)", tb.headers[j])
+                # Stripping every comma first would silently turn "1,2" into 12.
+                if any(parse_number_text(x) is None for m in ms if m for x in m.groups()):
+                    self.warn("L1-07", tb.source, tb.headers[j], "桁区切り・桁数・先頭のゼロを確認するため分割しなかった(要確認)")
                     j += 1
                     continue
                 h = tb.headers[j]
@@ -355,7 +362,7 @@ class _Fixer:
     def _other_detail(self, tb):
         j = 0
         while j < len(tb.headers):
-            if not any(isinstance(r[j].value, str) and OTHER_RE.match(r[j].value) for r in tb.rows):
+            if tb.preserved(j) or not any(isinstance(r[j].value, str) and OTHER_RE.match(r[j].value) for r in tb.rows):
                 j += 1
                 continue
             tb.headers.insert(j + 1, f"{tb.headers[j]}_その他詳細")
@@ -381,6 +388,9 @@ class _Fixer:
     def _wareki(self, tb):
         j = 0
         while j < len(tb.headers):
+            if tb.preserved(j):
+                j += 1
+                continue
             vals = [r[j].value for r in tb.rows if not _blank(r[j].value)]
             if vals and all(paren_seireki(v) for v in vals) and any(contains_wareki(v) for v in vals):
                 tb.headers.insert(j + 1, f"{tb.headers[j]}_和暦")
@@ -426,6 +436,8 @@ class _Fixer:
         if any("コード" in h for h in tb.headers):
             return
         for j, h in enumerate(list(tb.headers)):
+            if tb.preserved(j):
+                continue
             vals = [r[j].value for r in tb.rows if isinstance(r[j].value, str) and r[j].value.strip()]
             prefs = [v for v in vals if prefecture_official(v)]
             if not (vals and len(prefs) / len(vals) >= 0.5 and len(prefs) >= 2):
@@ -560,8 +572,9 @@ class _Fixer:
         if len(plan.columns) < 2:
             return tb
         location = "、".join(tb.headers[j] for j in plan.columns[:4])
-        if plan.conflict:
-            self.warn("L3-09", tb.source, location, f"{plan.conflict}。横持ちのまま残しました。項目名と単位を確認してください")
+        conflict = plan.conflict or tb.merge_blocker
+        if conflict:
+            self.warn("L3-09", tb.source, location, f"{conflict}。横持ちのまま残しました。項目名と単位を確認してください")
             return tb
 
         time_ids = set(plan.columns)

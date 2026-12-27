@@ -38,6 +38,21 @@ CSV や文字列セルのうち、先頭にゼロがある番号、整数部が 
 変換後の Excel と CSV をすべて準備してから順番に更新します。ファイルのロックなどで置き換えに失敗すると、更新済みのファイルを元に戻します。
 出力先に旧ファイルの控えを置ける空き容量が必要です。同時編集や電源断、復元中の再障害は対象外です。
 
+### 先頭の明細・空欄・単位を確認する
+
+| 元の表 | 出力と確認のポイント |
+|---|---|
+| 最初の明細は「東」で件数が空欄、次の明細は「西」で件数が 0 | 東の行を残し、空欄と 0 を区別します。先頭の値が「00123」「集計中」、長い番号や計算結果のない数式でも、数値化できないことだけで見出しにはしません。 |
+| 甲の会員番号が「00123」で、次の乙の会員番号が空欄 | 乙の番号は空欄のままです。元の表で番号を確認してください。結合された番号は結合範囲に展開し、「〃」「同上」は上の値が分かる場合に限り置き換えます。 |
+| 「売上(千円)」に「1000円」と「20」がある | その列の「1000円」と「20」は元のままです。換算が必要か元資料で確認してください。「売上(円)」の「1000円」は数値の 1000 にできます。 |
+
+見出しは、結合範囲や上段の共通項目と下段の内訳、単位の行などを手がかりに判定します。
+先頭の行が下段の項目名か明細か判断できない場合は、明細として残し、元のセル位置を「要確認」に記録します。
+折り返した表は見出しの段数・内容がすべて一致するときに続きとして扱います。
+
+`kami diagnose --json` の `review_items` には、見出し境界や番号の空欄など、違反とは断定できない箇所が入ります。
+これらだけでは減点せず、`--strict` も失敗しません。文字列の数値に単位の食い違いがある場合は、数値属性の問題（L2-01）として `issues` に記録します。
+
 ## 根拠にしている公開ルール
 
 - 「行政データにおける機械可読性に関するルール」(令和8年3月31日 各府省庁DX推進連絡会議・デジタル社会推進会議幹事会決定)
@@ -156,6 +171,8 @@ from kami_excel import diagnose, fix, merge_files, score
 d = diagnose("report.xlsx")
 for issue in d.issues:
     print(issue.rule, issue.sheet, issue.cell, issue.message)
+for warning in d.warnings:
+    print(warning.rule, warning.sheet, warning.cell, warning.action)
 r = fix("report.xlsx", "out")
 print(score(d).levels[1].score, "→", score(diagnose(r.xlsx)).levels[1].score)
 merge_files(["a.xlsx", "b.xls"], "out")
@@ -171,9 +188,9 @@ merge_files(["a.xlsx", "b.xls"], "out")
 | L1-06 体裁用の空白・改行 | 「伊 勢 市」→「伊勢市」、「鎮痛剤⏎A-1」→「鎮痛剤A-1」(資料の修正例どおり)。人名の「山田 太郎」は残す |
 | L1-08 機種依存文字 | ①→(1)、㈱→(株)、㍻→平成 など |
 | L1-11 書式で区別 | 色・太字の情報を「書式メモ」列に文字で残す |
-| L2-01 文字の数値 | 「１,２３４」「▲50」「12.5%」「2,000円※1」→ 数値。単位は項目名へ、注記記号は「_注記」列へ。単位が混在する列は変換しない |
-| L1-07 1セル2データ | 列全体が「1,200(300)」形式なら2列に分割 |
-| L2-02 省略 | 「〃」「同上」や、階層の上位列の空欄を上の行の値で補完(合計行は補完しない) |
+| L2-01 文字の数値 | 「１,２３４」「▲50」「12.5%」「2,000円※1」→ 数値。単位は項目名へ、注記記号は「_注記」列へ。項目名とセルの単位が異なる列は数値化しない。項目名に単位がなくセル間で単位が混じる場合は、単位付きの値を残す |
+| L1-07 1セル2データ | 「1,200(300)」のような値を2列に分割。「1,2(3,4)」など桁区切りが不正な場合は分割を保留 |
+| L2-02 省略 | 「〃」「同上」や、階層の上位項目の空欄を上の行の値で補完。番号・コードの空欄や合計行の空欄は補完しない |
 | L2-03 複数行の項目名 | 「人口_男(人)」のような1行の一意な項目名に |
 | L2-04 表記ゆれ | 回答らしい列の中の全角/半角・空白・旧字体(常用漢字表)・「(株)/株式会社」を統一(安全。自動)。ひらがな/カタカナ・大小文字・送り仮名・長音・前株後株は**提案のみ**(`--variants all` で適用) |
 | L2-05 その他(詳細) | 「その他」と詳細を別の列に |
@@ -218,7 +235,8 @@ merge_files(["a.xlsx", "b.xls"], "out")
 表記ゆれの修正対象に、この2列は含めません。
 
 次のような場合は、`*_changes.csv` の「要確認」欄と元データを照合してください。
-`kami fix` と `kami merge` は縦持ち変換や結合を保留した理由も表示します。`--json` では `review_items` にこの2種類の理由が入ります。すべての要確認事項は変更ログで確認できます。
+`kami fix` と `kami merge` は数値化・数値の分割・省略の補完・見出しの判定・数式・縦持ち変換・結合について、確認が必要な箇所を表示します。
+`--json` では `review_items` の `sheet`・`location`・`reason` で元の位置と理由を確認できます。すべての要確認事項は変更ログに残ります。
 
 | 入力例 | 処理結果 | 確認すること |
 |---|---|---|
@@ -227,7 +245,9 @@ merge_files(["a.xlsx", "b.xls"], "out")
 | 「2024年(人)」「2024年(世帯)」が同じ表にある | 時点だけでは項目が決まらないため横持ちを保つ | 「2024年_人口(人)」「2024年_世帯数(世帯)」のように指標を明記する |
 | 「2024年(人)」「2025年(千人)」や単位なしの列が混じる | 単位を推測したり換算したりせず横持ちを保つ | 単位と数値の両方を照合して揃える |
 
-- 縦持ちへの変換とファイルの結合は別々に判定します。横持ちのままでも、項目名が一対一で対応する表どうしは結合できます。
+- 項目名や単位の注記とセルの単位が食い違う場合、その表の合計の検算・分離、縦持ち変換、他の表との結合を保留します。
+  同じ列で「12.5%」と 0.25 のような小数が混じる場合や、Excel のパーセント表示と通常の数値が混じる場合も、倍率を確認してください。
+- 上記の食い違いがなく、時点や項目の重複などで横持ちを保った表は、項目名が一対一で対応する場合に結合できます。
   縦持ちにした表では数値の脚注を末尾の「項目名_注記」列に分けます。変換を止めるには `--no-melt`、画面では「年度などの列を横に並べたまま残す」を選びます。
 - `--totals separate` で分けた合計行・合計列は、結合後も明細と別の表に残ります。
 - 同名の入力は出典を区別できないため処理を止めます。入力の重複やファイル名を確認してください。
@@ -236,7 +256,7 @@ merge_files(["a.xlsx", "b.xls"], "out")
   保存時の置換はファイル単位です。ファイルが開いたままなどで置換に失敗した場合は、空のフォルダで再実行してください。
 - Excel で確認する場合は `*_tidy.xlsx` を開いてください。CSV は文字列の型を保持できず、表計算ソフトによっては先頭のゼロが消えたり、`=` から始まる値が数式扱いされたりします。CSV を取り込む場合は対象列の型を「文字列」に指定してください。
 
-**検証方法**　`python -m pip install -e ".[test]"` の後に `python -m pytest -q tests/test_preserve_columns.py tests/test_xls_merge_gui.py` を実行します。
+**検証方法**　`python -m pip install -e ".[test]"` の後に `python -m pytest -q tests/test_record_boundaries.py tests/test_preserve_columns.py tests/test_xls_merge_gui.py` を実行します。
 架空の表を生成し、Excel・CSV・ダウンロード用 ZIP を読み直して、数値や出典の対応、入力の保全、エラー時の動作を確認します。
 この説明はソース版に対応しています。配布済みの v0.2.0 の Windows 版には新しい確認処理は含まれません。
 
@@ -254,7 +274,10 @@ merge_files(["a.xlsx", "b.xls"], "out")
 
 - **表の範囲の推定はヒューリスティックです。** 空白で区切られた値のかたまりを表とみなし、タイトル・注記を端からはがします。
   入れ子の表、横に並んだ別々の表、見出しが4行を超える表、**方眼紙の申請書のようなフォーム**は誤認しやすいです。
-  数値が1つもない(全部が文字の)表は、見出しを1行とみなします。
+  見出しの構造が不明な表は、原則として最初の1行を見出しとみなします。出力の先頭数行を元の表と照合してください。
+- **番号と単位の判定には限界があります。** 「番号」「コード」「ID」などの項目名や桁をそろえた数字が手がかりです。
+  独自の略称や、表示形式だけで付けたゼロは判別できない場合があります。単位の照合対象は「円」「千円」「kg」「%」など登録済みの単位です。
+  Excel のパーセント表示に使う 0.25 は CSV でも 0.25 です。CSV に表示形式は引き継がれません。
 - **意味の判断はしません。** 項目名が「意味の分かる」ものか、空欄が欠損か0か(L1-09)、色の意味(L1-11)、
   非表示行が不要か(L1-13)は機械では決められないため、検出または情報の保存までで、人の確認を求めます。
 - **表記ゆれ(L2-04)は規則だけで、語彙辞書がありません。** 同義語(「実施済」と「取組済」)や誤字は見つけられません。
@@ -325,7 +348,9 @@ units and footnote marks, Japanese-era dates, and wide year columns — into tid
 - **fix**: conservative auto-fixes. It unmerges and fills cells, splits tables, removes alignment spaces, converts
   full-width numbers and Japanese-era dates, separates footnotes, units and "other (detail)" answers, and melts
   wide year columns into long format. It writes xlsx and CSV, logs every change, and never modifies the original file.
-  Anything it cannot fix safely is flagged for a human. New in 0.2: **spelling variants** inside answer-like columns
+  It keeps uncertain leading records and blank identifiers, and flags them in `review_items` without scoring them as violations.
+  A mismatch such as `売上(千円)` with `1000円` preserves the cell units and blocks pivoting, total checks and merging for that table.
+  New in 0.2: **spelling variants** inside answer-like columns
   (full/half width, spaces, old kanji from the official 常用漢字表 table and 株式会社/(株) are fixed automatically; kana, case,
   okurigana — the rule's own example 取組済 / 取り組み済み — are only proposed), **total/subtotal rows and columns** (found by label *and* by actually
   summing; a total that does not equal its parts is reported as a probable range omission, e.g. a `SUM()` that stops one row short),

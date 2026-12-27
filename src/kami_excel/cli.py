@@ -23,6 +23,7 @@ def _diag_json(d):
     return {
         "file": d.path,
         "issues": [i.to_dict() for i in d.issues],
+        "review_items": _review_items(d),
         "evaluated_rules": sorted(d.evaluated),
         "failed_rules": sorted(d.failed()),
         "score": score(d).as_dict(),
@@ -43,7 +44,7 @@ def cmd_diagnose(a):
 def _review_items(result):
     """Summarize skipped transformations without echoing any data values."""
     return [{"rule": w.rule, "sheet": w.sheet, "location": w.cell, "reason": w.action}
-            for w in result.warnings if w.rule in {"MERGE", "L3-09"}]
+            for w in result.warnings if w.rule in {"MERGE", "L1-07", "L2-01", "L2-02", "L2-03", "L2-06", "L3-09"}]
 
 
 def _review_text(result):

@@ -7,10 +7,13 @@ or repeating the same header (a table "folded" to fit paper) are joined back.
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from .textnorm import (
-    UNITS, fix_spacing, is_number_like, is_year_like, replace_platform_chars, zen_to_han_number_text,
+    SPECIAL_ONLY, UNITS, fix_spacing, identifier_header, is_date_like, is_year_like, number_text_unit,
+    replace_platform_chars, zen_to_han_number_text,
 )
 from .workbook import Coord, Sheet, _blank
 
@@ -65,6 +68,12 @@ class Column:
     header: str
     header_coords: list[Coord]
 
+    @property
+    def label(self) -> str:
+        if self.unit and self.unit not in header_units(self.header):
+            return f"{self.header}({self.unit})"
+        return self.header
+
 
 @dataclass
 class LogicalTable:
@@ -113,14 +122,17 @@ def _bbox(cells: set[Coord]) -> Block:
     return Block(min(rs), min(cs), max(rs), max(cs), set(cells))
 
 
-def _logical_cells(sheet: Sheet, cells: list[Coord]) -> list[Coord]:
-    """Collapse merged areas to their top-left cell."""
-    out = []
-    for r, c in cells:
-        m = sheet.merge_of(r, c)
-        tl = (m[0], m[1]) if m else (r, c)
-        if tl not in out:
-            out.append(tl)
+def _logical_cells(sheet: Sheet, cells: Iterable[Coord]) -> list[Coord]:
+    """Collapse merged areas in a sequence of distinct physical coordinates."""
+    out, merged = [], set()
+    for coord in cells:
+        m = sheet.merge_of(*coord)
+        if m:
+            coord = (m[0], m[1])
+            if coord in merged:
+                continue
+            merged.add(coord)
+        out.append(coord)
     return out
 
 
@@ -140,16 +152,28 @@ def _peel(sheet: Sheet, cells: set[Coord], notes: list[NoteItem]) -> set[Coord]:
         top = sorted(c for c in cells if c[0] == b.r0)
         nxt = sorted(c for c in cells if c[0] == b.r0 + 1)
         lt, ln = _logical_cells(sheet, top), _logical_cells(sheet, nxt)
-        wider_below = any(len(_logical_cells(sheet, sorted(c for c in cells if c[0] == r))) >= 2
-                          for r in range(b.r0 + 1, min(b.r1, b.r0 + 4) + 1))
-        if len(lt) == 1 and b.ncols >= 2 and (len(ln) >= 2 or (wider_below and b.nrows >= 3)):
-            notes.append(NoteItem(_text(sheet.value(*lt[0])), lt[0], "タイトル"))
-            cells -= set(top)
-            changed = True
-            continue
+        # A sparse heading immediately above a record is still a heading.
+        # Peeling it would consume the first record as the replacement header.
+        heading_below = len(ln) >= 2 and _header_like(sheet, b.r0 + 1, b.c0, b.c1)
+        if len(lt) == 1 and b.ncols >= 2:
+            text = _text(sheet.value(*lt[0]))
+            # A group centred over part of a table (e.g. B1:C1) may
+            # supply a common heading when A1 is intentionally blank.
+            span = sheet.merge_of(*lt[0])
+            title = ((span and span[1] == b.c0 and span[3] == b.c1)
+                     or is_year_like(text)
+                     or re.search(r"単位\s*[:：]|調査|集計|統計|一覧|タイトル|第\d+表|^(?:参考|資料|出典|作成|※)", text))
+            # A title and its unit note may occupy consecutive sparse lines.
+            if len(ln) == 1 and b.nrows >= 4 and _note_kind(_text(sheet.value(*ln[0])), True) == "単位の注記":
+                heading_below = _header_like(sheet, b.r0 + 2, b.c0, b.c1)
+            if title and heading_below:
+                notes.append(NoteItem(text, lt[0], "タイトル"))
+                cells -= set(top)
+                changed = True
+                continue
         # sparse meta row on top (e.g. 「(単位:千人)」 … 「令和6年10月1日現在」)
-        if 1 <= len(lt) <= 2 and len(ln) >= 3 and all(not sheet.merge_of(*c) for c in lt) and \
-                any(re.search(r"単位|現在|年|月|資料|注|※", _text(sheet.value(*c))) for c in lt):
+        if len(lt) == 2 and len(ln) >= 3 and heading_below and all(not sheet.merge_of(*c) for c in lt) and \
+                any(re.search(r"単位\s*[:：]|現在|\d年\d+月|資料|注記|※", _text(sheet.value(*c))) for c in lt):
             for c in lt:
                 notes.append(NoteItem(_text(sheet.value(*c)), c, "タイトル"))
             cells -= set(top)
@@ -160,7 +184,9 @@ def _peel(sheet: Sheet, cells: set[Coord], notes: list[NoteItem]) -> set[Coord]:
         lb = _logical_cells(sheet, bot)
         if len(lb) == 1 and b.nrows >= 3:
             t = _text(sheet.value(*lb[0]))
-            if isinstance(sheet.value(*lb[0]), str) and (NOTE_PREFIX.match(t) or (len(t) >= 12 and b.ncols >= 3)):
+            id_column = identifier_header(_text(sheet.value(b.r0, lb[0][1])))
+            if isinstance(sheet.value(*lb[0]), str) and not _detail_value(t) and \
+                    (NOTE_PREFIX.match(t) or (len(t) >= 12 and b.ncols >= 3 and not id_column)):
                 notes.append(NoteItem(t, lb[0], "注記"))
                 cells -= set(bot)
                 changed = True
@@ -169,7 +195,7 @@ def _peel(sheet: Sheet, cells: set[Coord], notes: list[NoteItem]) -> set[Coord]:
         right = sorted(c for c in cells if c[1] == b.c1)
         if b.ncols >= 3 and b.nrows >= 4 and (b.r0, b.c1) not in cells and not sheet.merge_of(b.r0, b.c1):
             vals = [sheet.value(*c) for c in right]
-            if len(right) <= max(1, b.nrows // 4) and all(isinstance(v, str) and not is_number_like(v) for v in vals):
+            if len(right) <= max(1, b.nrows // 4) and all(isinstance(v, str) and not _detail_value(v) for v in vals):
                 for c in right:
                     notes.append(NoteItem(_text(sheet.value(*c)), c, "メモ"))
                 cells -= set(right)
@@ -181,43 +207,68 @@ def _row_vals(sheet: Sheet, r: int, c0: int, c1: int) -> list[str]:
     return [fix_spacing(_text(sheet.value(r, c))) for c in range(c0, c1 + 1)]
 
 
+def _detail_value(v) -> bool:
+    """Evidence of a record, independent of safe numeric conversion."""
+    if _blank(v) or is_year_like(v):
+        return False
+    if not isinstance(v, str):
+        return True
+    t = v.strip()
+    return (t.startswith("=") or bool(SPECIAL_ONLY.fullmatch(t))
+            or number_text_unit(t) is not None or is_date_like(t))
+
+
 def _header_like(sheet: Sheet, r: int, c0: int, c1: int) -> bool:
     vals = [sheet.value(r, c) for c in range(c0, c1 + 1)]
-    vals = [v for v in vals if not _blank(v)]
-    if len(vals) < 2:
+    return sum(not _blank(v) for v in vals) >= 2 and not any(_detail_value(v) for v in vals)
+
+
+def _subheading(sheet: Sheet, b: Block, r: int) -> bool:
+    """Only consume a second header with evidence tying it to its parent."""
+    cols = range(b.c0, b.c1 + 1)
+    lower = [sheet.value(r, c) for c in cols]
+    # Count merges spanning the boundary, never one starting on a data row.
+    vertical = any((m := sheet.merge_of(r, c)) and m[0] < r for c in cols)
+    if any(_detail_value(v) and not (vertical and SPECIAL_ONLY.fullmatch(_text(v))) for v in lower):
         return False
-    return all(isinstance(v, str) and not is_number_like(v) for v in vals) or _years_row(vals)
-
-
-def _years_row(vals) -> bool:
-    nums = [v for v in vals if is_number_like(v)]
-    return len(nums) >= 2 and all(is_year_like(v) for v in nums)
-
-
-def _is_data_row(sheet: Sheet, r: int, c0: int, c1: int) -> bool:
-    vals = [sheet.value(r, c) for c in range(c0 + 1, c1 + 1)]
-    vals = [v for v in vals if not _blank(v)]
-    if not any(is_number_like(v) for v in vals):
+    if vertical:
+        return True
+    upper = [sheet.value(r - 1, c) for c in cols]
+    unit_row = _text(lower[0]).strip() == "単位"
+    stable_stub = _blank(lower[0]) or lower[0] == upper[0] or _blank(upper[0])
+    if not stable_stub and any(is_year_like(v) for v in lower):
         return False
-    return not _years_row(vals)
+    labels = [(i, v) for i, v in enumerate(lower) if not _blank(v) and v != upper[i]]
+    units = [v for i, v in labels if i or not unit_row]
+    if (unit_row or stable_stub) and units and all(unit_of_part(str(v)) for v in units):
+        return True
+    # A repeated measure below separate years is also a common two-row header.
+    if stable_stub and len(labels) >= 2 and all(is_year_like(upper[i]) and not is_year_like(v) for i, v in labels):
+        if len({_text(v) for _, v in labels}) == 1 or all(header_units(str(v)) for _, v in labels):
+            return True
+    # A shared heading can be merged, repeated or centred over blank cells.
+    for j in range(1, len(upper)):
+        if _blank(upper[j - 1]) or (not _blank(upper[j]) and upper[j - 1] != upper[j]):
+            continue
+        if _blank(lower[j - 1]) or _blank(lower[j]) or lower[j - 1] == lower[j]:
+            continue
+        m = sheet.merge_of(r - 1, b.c0 + j)
+        if stable_stub or (m and m[1] < b.c0 + j):
+            return True
+    return False
 
 
 def header_row_count(sheet: Sheet, b: Block) -> int:
-    n = 0
-    hit_data = False
-    for r in range(b.r0, min(b.r1, b.r0 + 4) + 1):
-        if all(_blank(sheet.value(r, c)) for c in range(b.c0, b.c1 + 1)):
-            break
-        if _is_data_row(sheet, r, b.c0, b.c1):
-            hit_data = True
-            break
+    n = 1
+    while n < min(4, b.nrows - 1) and _subheading(sheet, b, b.r0 + n):
         n += 1
-    if n == 0 or n > b.nrows - 1 or not hit_data:  # no numeric row at all (all-text table): one header row
-        n = 1
-    for m in sheet.merged:
-        if m[0] == b.r0 and b.c0 <= m[1] <= b.c1:
-            n = max(n, min(m[2] - b.r0 + 1, 4))
-    return min(n, max(1, b.nrows - 1))
+    return n
+
+
+def ambiguous_first_row(t: LogicalTable) -> bool:
+    """A row of labels/blanks ahead of numeric records needs human review."""
+    return (len(t.rows) > 1 and not any(_detail_value(c.value) for c in t.rows[0])
+            and any(_detail_value(c.value) for row in t.rows[1:4] for c in row))
 
 
 def analyze_layout(sheet: Sheet) -> SheetLayout:
@@ -228,12 +279,18 @@ def analyze_layout(sheet: Sheet) -> SheetLayout:
         if not core:
             continue
         b = _bbox(core)
-        multi_rows = sum(1 for r in range(b.r0, b.r1 + 1)
-                         if len(_logical_cells(sheet, sorted(c for c in core if c[0] == r))) >= 2)
-        if b.nrows >= 2 and b.ncols >= 2 and len(_logical_cells(sheet, sorted(core))) >= 3 and multi_rows >= 2:
+        # Group once. Scanning every occupied cell for each row makes
+        # boundary detection quadratic even on a plain rectangular table.
+        ordered = sorted(core)
+        logical = _logical_cells(sheet, ordered)
+        multi_rows = sum(len(_logical_cells(sheet, row)) >= 2
+                         for _, row in groupby(ordered, key=lambda cell: cell[0]))
+        sparse_header = (b.nrows == 2 and multi_rows == 1 and
+                         any(_detail_value(sheet.value(b.r1, c)) for c in range(b.c0, b.c1 + 1)))
+        if b.nrows >= 2 and b.ncols >= 2 and len(logical) >= 3 and (multi_rows >= 2 or sparse_header):
             tables.append(TableRegion(b))
         else:
-            for c in _logical_cells(sheet, sorted(core)):
+            for c in logical:
                 notes.append(NoteItem(_text(sheet.value(*c)), c, "注記" if NOTE_PREFIX.match(_text(sheet.value(*c))) else "メモ"))
     for ob in sheet.objects:
         notes.append(NoteItem(ob.text, (ob.row or 0, ob.col or 0), f"オブジェクト({ob.kind})"))
@@ -276,16 +333,16 @@ def _join(sheet: Sheet, tables: list[TableRegion]) -> list[TableRegion]:
                     continue
                 a, b = A.block, B.block
                 head_a = _row_vals(sheet, a.r0, a.c0, a.c1)
-                # folded table: same header repeated -> continuation
-                if b.r0 == a.r0 and 1 <= b.c0 - a.c1 - 1 <= 3 and b.ncols == a.ncols \
-                        and _row_vals(sheet, b.r0, b.c0, b.c1) == head_a and sum(1 for x in head_a if x) >= 2:
-                    A.wraps.append(b)
-                    A.wraps.extend(B.wraps)
-                    tables.pop(j)
-                    changed = True
-                    break
-                if b.c0 == a.c0 and b.c1 == a.c1 and 1 <= b.r0 - a.r1 - 1 <= 3 \
-                        and _row_vals(sheet, b.r0, b.c0, b.c1) == head_a and sum(1 for x in head_a if x) >= 2:
+                # A fold must repeat every heading row. Otherwise skipping
+                # A's header height on B can discard B's first record.
+                beside = b.r0 == a.r0 and 1 <= b.c0 - a.c1 - 1 <= 3 and b.ncols == a.ncols
+                below = b.c0 == a.c0 and b.c1 == a.c1 and 1 <= b.r0 - a.r1 - 1 <= 3
+                if (beside or below) and sum(bool(x) for x in head_a) >= 2 and _row_vals(sheet, b.r0, b.c0, b.c1) == head_a:
+                    n = header_row_count(sheet, a)
+                    if n != header_row_count(sheet, b) or any(
+                            _row_vals(sheet, a.r0 + i, a.c0, a.c1) != _row_vals(sheet, b.r0 + i, b.c0, b.c1)
+                            for i in range(1, n)):
+                        continue
                     A.wraps.append(b)
                     A.wraps.extend(B.wraps)
                     tables.pop(j)
@@ -327,7 +384,25 @@ _UNIT_PART = re.compile(r"^[\(（\[［〔]?\s*(?:単位\s*[:：]?\s*)?(?P<u>" + 
 
 def unit_of_part(s: str) -> str | None:
     m = _UNIT_PART.match(zen_to_han_number_text(s).strip())
-    return m.group("u") if m else None
+    return replace_platform_chars(m.group("u")) if m else None
+
+
+def header_units(header: str) -> set[str]:
+    """Only explicit units count. A parenthesis can also name a second measure."""
+    parts = re.findall(r"[\(（\[［〔【]([^)）\]］〕】]+)[)）\]］〕】]", header)
+    units = {u for part in parts if (u := unit_of_part(part))}
+    if header.endswith(("%", "％")):
+        units.add("%")
+    return units
+
+
+def note_unit(t: LogicalTable) -> str:
+    units = set()
+    for note in t.notes_above:
+        for part in re.findall(r"単位\s*:\s*([^\s)、,]+)", zen_to_han_number_text(note.text)):
+            if u := unit_of_part(part):
+                units.add(u)
+    return units.pop() if len(units) == 1 else ""
 
 
 def clean_header_part(v) -> str:
@@ -373,7 +448,7 @@ def build_logical(sheet: Sheet, index: int, reg: TableRegion) -> LogicalTable:
         parts, unit = [], ""
         for p in raw_parts:
             s = clean_header_part(p)
-            if not s:
+            if not s or (s == "単位" and parts and c == b.c0):
                 continue
             u = unit_of_part(s)
             if u:
