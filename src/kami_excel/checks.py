@@ -5,14 +5,14 @@ import re
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
-from .layout import LogicalTable, SheetLayout, analyze_layout
+from .layout import LogicalTable, SheetLayout, ambiguous_first_row, analyze_layout, header_units, note_unit
 from .rules import RULES
-from .totals import analyze_totals
+from .totals import analyze_totals, is_total_label
 from .variants import column_is_answer_like, find_variants
 from .textnorm import (
     SPECIAL_ONLY, contains_wareki, is_date_like, paren_seireki, is_cjk, is_number_like, is_two_digit_year_date, is_year_like,
     numeric_tokens, parse_number_text, zen_to_han_number_text, platform_chars, prefecture_official, spacing_problems, fix_spacing, replace_platform_chars,
-    split_time_header,
+    identifier_header, number_text_unit, wide_columns,
 )
 from .workbook import Book, Sheet, _blank, a1, a1_range, read_book
 
@@ -37,12 +37,22 @@ class Issue:
 
 
 @dataclass
+class Review:
+    """An uncertain interpretation is not a failed rule or a score deduction."""
+    rule: str
+    sheet: str
+    cell: str
+    action: str
+
+
+@dataclass
 class Diagnosis:
     path: str
     fmt: str
     issues: list[Issue] = field(default_factory=list)
     evaluated: set[str] = field(default_factory=set)
     layouts: list[SheetLayout] = field(default_factory=list)
+    warnings: list[Review] = field(default_factory=list)
 
     def failed(self) -> set[str]:
         return {i.rule for i in self.issues}
@@ -56,17 +66,17 @@ class Diagnosis:
 
 # ----------------------------------------------------------------- helpers
 def column_kind(t: LogicalTable, j: int) -> str:
-    return kind_of(t.columns[j].header, [row[j].value for row in t.rows])
+    return kind_of(t.columns[j].label, [row[j].value for row in t.rows])
 
 
 def kind_of(h: str, values: list) -> str:
     """'time' | 'code' | 'numeric' | 'label' | 'empty'."""
+    h = h or ""
+    if identifier_header(h):
+        return "code"
     vals = [v for v in values if not _blank(v)]
     if not vals:
         return "empty"
-    h = h or ""
-    if re.search(r"コード|番号|code|No\.?$|ID$", h, re.I):
-        return "code"
     if re.search(r"注記|備考|メモ|詳細|_和暦$|_括弧内$", h):
         return "note"
     if all(is_date_like(v) or paren_seireki(v) or (isinstance(v, str) and (contains_wareki(v) or is_two_digit_year_date(v)))
@@ -79,7 +89,92 @@ def kind_of(h: str, values: list) -> str:
     if not rest:
         return "numeric" if special else "label"
     num = sum(1 for v in rest if is_number_like(v) or _multi_number(v))
-    return "numeric" if num / len(rest) >= 0.6 else "label"
+    if num / len(rest) >= 0.6:
+        return "numeric"
+    # Padded or overlong integer tokens can make an unnamed ID column
+    # look like categorical text. Do not treat its blanks as ditto marks.
+    if not header_units(h):
+        protected = False
+        for v in rest:
+            token = zen_to_han_number_text(str(v)).strip()
+            if token in OMISSION_MARKS:
+                continue
+            if not re.fullmatch(r"[0-9]+", token):
+                return "label"
+            if len(token) > 15 or (len(token) > 1 and token.startswith("0")):
+                protected = True
+        if protected:
+            return "code"
+    return "label"
+
+
+HEADER_REVIEW = "複数段の項目名か明細かを判別できないため、明細として残します。元の表を確認してください"
+ID_REVIEW = "番号・コードの空欄は上の行の値で補完しません。元の表で欠損かどうかを確認してください"
+MARK_REVIEW = "上の行の値が不明なため省略記号を残します"
+
+
+def record_reviews(t: LogicalTable, kinds: list[str]):
+    if ambiguous_first_row(t):
+        yield "L2-03", t.rows[0][0].coord, HEADER_REVIEW
+    for j, kind in enumerate(kinds):
+        if kind != "code":
+            continue
+        for row in t.rows:
+            if _blank(row[j].value) and not any(is_total_label(c.value) for c in row):
+                yield "L2-02", row[j].coord, ID_REVIEW
+
+
+def _unit_conflict(header, cells) -> str:
+    """Read units even when a long or zero-padded token cannot be converted."""
+    declared = header_units(header)
+    observed = set()
+    percentage_format = unscaled = fraction = False
+    for value, fmt in cells:
+        if isinstance(value, str):
+            text = fix_spacing(replace_platform_chars(value))
+            unit = number_text_unit(text)
+            if unit:
+                observed.add(unit)
+            if unit is not None:
+                unscaled = True
+                if not unit and ("." in text or "．" in text):
+                    parsed = parse_number_text(text)
+                    fraction |= bool(parsed and 0 < abs(parsed.value) < 1)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            # Excel scales the display of a fraction by 100 for an unquoted %.
+            if fmt and "%" in re.sub(r'"[^"]*"|\\.', "", fmt):
+                percentage_format = True
+                observed.add("%")
+            else:
+                unscaled = True
+                fraction |= 0 < abs(value) < 1
+    if declared and len(declared | observed) > 1:
+        units = "、".join(sorted(declared | observed))
+        return f"項目名・注記と明細の単位が一致しません（{units}）。この列は数値化せず、元の単位のまま残します"
+    if (percentage_format and unscaled) or ("%" in observed and fraction):
+        return "百分率と割合が混在している可能性があります。100倍の換算が必要か判断できないため、この列は数値化しません"
+    return ""
+
+
+def with_note_unit(header: str, kind: str, fallback: str) -> str:
+    if fallback and kind == "numeric" and not header_units(header) and not re.search(r"\([^)]*\)$|率|割合|%", header):
+        return f"{header}({fallback})"
+    return header
+
+
+def unit_plan(t: LogicalTable, kinds: list[str]) -> tuple[list[str], dict[int, str]]:
+    """Use the same effective units and conversion decisions for diagnose and fix."""
+    fallback = note_unit(t)
+    headers, conflicts = [], {}
+    for j, col in enumerate(t.columns):
+        h = with_note_unit(col.label, kinds[j], fallback)
+        if kinds[j] != "code" and (kinds[j] == "numeric" or header_units(h)):
+            cells = ((row[j].value, t.sheet.number_formats.get(row[j].coord, "")) for row in t.rows)
+            if reason := _unit_conflict(h, cells):
+                conflicts[j] = reason
+                h = col.label  # do not impose a conflicting unit from a note
+        headers.append(h)
+    return headers, conflicts
 
 
 def _multi_number(v) -> bool:
@@ -244,8 +339,20 @@ def _check_split_chars(d: Diagnosis, sh: Sheet, lay: SheetLayout):
 def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text: list[str]):
     name = sh.name
     kinds = [column_kind(t, j) for j in range(len(t.columns))]
+    headers, conflicts = unit_plan(t, kinds)
+    for rule, coord, reason in record_reviews(t, kinds):
+        d.warnings.append(Review(rule, name, a1(*coord), reason))
+    for j, reason in conflicts.items():
+        location = a1(t.header_row_ids[0], t.columns[j].sheet_col)
+        if any(isinstance(r[j].value, str) and number_text_unit(r[j].value) is not None for r in t.rows):
+            d.evaluated.add("L2-01")
+            _add(d, "L2-01", name, location, reason)
+        else:
+            d.warnings.append(Review("L2-01", name, location, reason))
     numeric_js = [j for j, k in enumerate(kinds) if k == "numeric"]
-    first_num = numeric_js[0] if numeric_js else len(t.columns)
+    first_num = min([*numeric_js, *conflicts], default=len(t.columns))
+    for j in conflicts:
+        kinds[j] = "conflict"
     if numeric_js:
         d.evaluated.update({"L2-01", "L1-09", "L3-04"})
     # L1-05 headers ---------------------------------------------------------
@@ -270,7 +377,8 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
     styled = []
     for part, j, coord, v in _cells_of_table(t):
         ref = _ref(sh, coord)
-        if isinstance(v, str):
+        preserve = part == "data" and (j in conflicts or kinds[j] == "code")
+        if isinstance(v, str) and not preserve:
             sp = spacing_problems(v)
             if sp:
                 _add(d, "L1-06", name, ref, f"「{_short(v)}」に体裁用の{'・'.join(sp)}があります。", True)
@@ -294,6 +402,8 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
                  cached is not None)
         if coord in sh.fills or coord in sh.font_colors or coord in sh.bold:
             styled.append(coord)
+        if preserve:
+            continue
         kind = kinds[j]
         if kind == "numeric" and isinstance(v, str) and not SPECIAL_ONLY.match(v.strip()):
             if _multi_number(v):
@@ -318,7 +428,8 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
     if time_present:
         d.evaluated.add("L3-05")
     _check_variants(d, sh, t, kinds)
-    _check_totals(d, sh, t)
+    if not conflicts:
+        _check_totals(d, sh, t)
     # L1-11 format semantics ------------------------------------------------
     data_cells = [sc.coord for row in t.rows for sc in row if not _blank(sc.value)]
     if styled and book.fmt in ("xlsx", "xls") and len(set(styled)) < len(data_cells):
@@ -330,23 +441,27 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
         if not is_key_column(kinds[j], [row[j].value for row in t.rows]):
             continue
         prev = None
-        for i, row in enumerate(t.rows):
+        for row in t.rows:
             v = row[j].value
-            has_data = any(not _blank(x.value) for x in row[j + 1:])
             child = j + 1 < len(row) and kinds[j + 1] in ("label", "code", "time") and not _blank(row[j + 1].value)
-            if isinstance(v, str) and v.strip() in OMISSION_MARKS and prev is not None:
-                pass  # reported below for every label column
-            elif _blank(v) and prev is not None and has_data and child and not _is_total_row(row, j):
-                _add(d, "L2-02", name, _ref(sh, row[j].coord), f"項目「{t.columns[j].header}」が空欄で、上の行の値が省略されています。", True)
+            if _blank(v) and prev is not None and child and not _is_total_row(row, j):
+                same_left = all(row[i].value == prev[i].value for i in range(j))
+                _add(d, "L2-02", name, _ref(sh, row[j].coord),
+                     f"項目「{t.columns[j].header}」が空欄で、上の行の値が省略されています。" if same_left else
+                     "左の項目が上の行と異なるため、空欄を補完しません。", same_left)
             if not _blank(v):
-                prev = v
+                prev = row
     for j, k in enumerate(kinds):
         if k not in ("label", "code", "time"):
             continue
-        for i, row in enumerate(t.rows):
+        known = False
+        for row in t.rows:
             v = row[j].value
-            if i > 0 and isinstance(v, str) and v.strip() in OMISSION_MARKS:
-                _add(d, "L2-02", name, _ref(sh, row[j].coord), f"「{v.strip()}」で上の行と同じ値を省略しています。上の行の値に置き換えます。", True)
+            if isinstance(v, str) and v.strip() in OMISSION_MARKS:
+                msg = f"「{v.strip()}」で上の行と同じ値を省略しています。上の行の値に置き換えます。"
+                _add(d, "L2-02", name, _ref(sh, row[j].coord), msg if known else MARK_REVIEW, known)
+            elif not _blank(v) or k == "code":
+                known = not _blank(v)
     # L1-09 blank vs zero, L3-03 special symbols, L3-04 units ------------------
     above = [n.text for n in getattr(t, "notes_above", [])]
     has_unit_note = any("単位" in str(s) for s in above)
@@ -367,6 +482,8 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
             _add(d, "L3-04", name, col.header, f"数値の列「{col.header}」に単位が書かれていません。")
     # L3-06 prefectures ----------------------------------------------------
     for j in range(len(t.columns)):
+        if kinds[j] in ("code", "conflict"):
+            continue
         vals = [row[j].value for row in t.rows if isinstance(row[j].value, str) and row[j].value.strip()]
         prefs = [v for v in vals if prefecture_official(v)]
         if vals and len(prefs) / len(vals) >= 0.5 and len(prefs) >= 2:
@@ -377,12 +494,14 @@ def _check_table(d: Diagnosis, book: Book, sh: Sheet, t: LogicalTable, note_text
                 _add(d, "L3-06", name, t.columns[j].header or "",
                      f"都道府県名が略称や不正確な表記です(例:「{abbrev[0].strip()}」)。正式名称に直し、都道府県コード列を追加します。", True)
     # L3-09 wide format ------------------------------------------------------
-    timecols = [c for c in t.columns if split_time_header(re.sub(r"\([^)]*\)$", "", c.header))]
-    if len(timecols) >= 2:
-        d.evaluated.add("L3-09")
-        d.evaluated.add("L3-05")
-        _add(d, "L3-09", name, ", ".join(c.header for c in timecols[:4]) + (" …" if len(timecols) > 4 else ""),
-             f"年・年度が{len(timecols)}列に横に並んでいます(横持ち)。「時点」列を持つ縦持ちに変換します。", True)
+    plan = wide_columns(headers)
+    if len(plan.columns) >= 2:
+        d.evaluated.update({"L3-09", "L3-05"})
+        location = "、".join(headers[j] for j in plan.columns[:4]) + (" …" if len(plan.columns) > 4 else "")
+        conflict = plan.conflict or next(iter(conflicts.values()), "")
+        message = (f"{conflict}。縦持ち変換を保留します。項目名と単位を確認してください。"
+                   if conflict else f"年・年度が{len(plan.columns)}列に横に並んでいます(横持ち)。「時点」列を持つ縦持ちに変換します。")
+        _add(d, "L3-09", name, location, message, not conflict)
     elif t.columns:
         d.evaluated.add("L3-09")
 
@@ -439,7 +558,7 @@ def _num(x: float) -> str:
 
 def is_key_column(kind: str, vals: list) -> bool:
     """Columns where a blank most likely means "same as above" (grouping/key columns)."""
-    if kind not in ("label", "code", "time") or not vals:
+    if kind not in ("label", "time") or not vals:
         return False
     filled = sum(1 for v in vals if not _blank(v))
     return filled / len(vals) >= 0.5
@@ -458,15 +577,11 @@ def _row_has_seireki(t: LogicalTable, coord, part) -> bool:
 
 
 def _is_total_row(row, j) -> bool:
-    return any(isinstance(x.value, str) and re.search(r"計|総数|合計|全国|総額", x.value) for x in row[:j])
+    return any(is_total_label(x.value) for x in row[:j + 2])
 
 
 def _header_has_unit(h: str) -> bool:
-    from .layout import unit_of_part
-    for m in re.finditer(r"[\(（\[［]([^)）\]］]+)[)）\]］]", h or ""):
-        if unit_of_part(m.group(1)) or "単位" in m.group(1):
-            return True
-    return bool(re.search(r"率|割合|%|指数", h or ""))
+    return bool(header_units(h) or re.search(r"率|割合|%|指数|[\(（\[［〔]単位", h))
 
 
 def _units_from_values(vals) -> bool:

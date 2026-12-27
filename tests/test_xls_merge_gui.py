@@ -241,3 +241,16 @@ def test_gui_merge_two_files(gui, tmp_path):
         _post(f"{base}/api/upload?session={sid}&name={p.name}", token, p.read_bytes())
     code, res = _post(f"{base}/api/run?session={sid}", token, json.dumps({"merge": True}).encode())
     assert code == 200 and "merged_tidy.xlsx" in res["files"] and "結合" in res["results"][0]["title"]
+
+
+def test_duplicate_upload_does_not_replace_first_file(gui):
+    base, token = gui
+    _, j = _post(base + "/api/session", token)
+    sid = j["session"]
+    url = f"{base}/api/upload?session={sid}&name=report.csv"
+    assert _post(url, token, b"label,amount\nEast,55\nWest,12\n")[0] == 200
+    code, data = _post(url, token, b"label,amount\nNorth,42\nEast,11\n")
+    assert code == 409 and "重複" in data["error"]
+    assert _post(f"{base}/api/run?session={sid}", token)[0] == 200
+    csv = urllib.request.urlopen(f"{base}/dl/{sid}/report_report.csv?t={token}").read()
+    assert b"East,55" in csv and b"North,42" not in csv

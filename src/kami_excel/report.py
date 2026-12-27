@@ -50,10 +50,22 @@ def _pad(s: str, n: int) -> str:
     return s + " " * max(0, n - _w(s))
 
 
+def _review_lines(d: Diagnosis, limit: int) -> list[str]:
+    if not d.warnings:
+        return []
+    lines = [f"元の表での確認が必要な箇所が{len(d.warnings)}件あります（採点対象外）。"]
+    for w in d.warnings[:limit]:
+        lines.append(f"  - [要確認 {w.rule}] {w.sheet}!{w.cell}　{w.action}")
+    if len(d.warnings) > limit:
+        lines.append(f"  …ほか{len(d.warnings) - limit}件")
+    return lines
+
+
 def diagnosis_text(d: Diagnosis, max_per_rule: int = 8) -> str:
-    lines = [f"診断: {d.path}"]
+    lines = [f"診断: {d.path}", *_review_lines(d, max_per_rule)]
     if not d.issues:
-        lines.append("問題は見つかりませんでした(kami が判定できる範囲で)。")
+        if not d.warnings:
+            lines.append("問題は見つかりませんでした(kami が判定できる範囲で)。")
         return "\n".join(lines)
     br = d.by_rule()
     lines.append(f"{len(d.issues)}件の問題({len(br)}ルール)。うち自動修正できるもの {sum(i.autofix for i in d.issues)}件。")
@@ -115,10 +127,10 @@ def score_text(before: Score, after: Score | None = None) -> str:
 
 def explain_text(d: Diagnosis, after: Diagnosis | None, fix_result=None, before_score=None, after_score=None) -> str:
     """A short plain-language explanation for non-engineers."""
-    out = []
+    out = _review_lines(d, 5)
     br = d.by_rule()
     if not br:
-        return "このファイルには、kami が判定できる範囲で機械可読性の問題は見つかりませんでした。"
+        return "\n".join(out) or "このファイルには、kami が判定できる範囲で機械可読性の問題は見つかりませんでした。"
     top = sorted(br, key=lambda r: ({"FATAL": 0, "CRITICAL": 1, "MAJOR": 2, "MINOR": 3, "ADVISORY": 4}[RULES[r].severity], -len(br[r])))[:5]
     out.append("このExcelは人が見るための体裁になっていて、プログラムやAIがそのまま読むと誤読します。主な理由:")
     for rid in top:

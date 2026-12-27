@@ -23,6 +23,7 @@ def _diag_json(d):
     return {
         "file": d.path,
         "issues": [i.to_dict() for i in d.issues],
+        "review_items": _review_items(d),
         "evaluated_rules": sorted(d.evaluated),
         "failed_rules": sorted(d.failed()),
         "score": score(d).as_dict(),
@@ -40,6 +41,17 @@ def cmd_diagnose(a):
     return 1 if (a.strict and d.issues) else 0
 
 
+def _review_items(result):
+    """Summarize skipped transformations without echoing any data values."""
+    return [{"rule": w.rule, "sheet": w.sheet, "location": w.cell, "reason": w.action}
+            for w in result.warnings if w.rule in {"MERGE", "L1-07", "L2-01", "L2-02", "L2-03", "L2-06", "L3-09"}]
+
+
+def _review_text(result):
+    for item in _review_items(result):
+        _out(f"要確認 [{item['rule']}] {item['sheet']} {item['location']}　{item['reason']}")
+
+
 def cmd_fix(a):
     r = fix(a.file, a.out, drop_hidden=a.drop_hidden, melt=not a.no_melt, write_csv=not a.no_csv, notes=a.notes,
             variants=a.variants, totals=a.totals)
@@ -47,12 +59,14 @@ def cmd_fix(a):
     if a.json:
         _out(json.dumps({"xlsx": str(r.xlsx), "csv": [str(p) for p in r.csvs], "changes_csv": str(r.changes_csv),
                          "changes": len(r.changes), "warnings": len(r.warnings),
+                         "review_items": _review_items(r),
                          "score_before": before.as_dict(), "score_after": after.as_dict()}, ensure_ascii=False, indent=2))
         return 0
     _out(f"整形済み Excel : {r.xlsx}")
     for p in r.csvs:
         _out(f"整形済み CSV   : {p}")
     _out(f"変更ログ       : {r.changes_csv}  (修正 {len(r.changes)} 件 / 要確認 {len(r.warnings)} 件)")
+    _review_text(r)
     _out("")
     _out(score_text(before, after))
     return 0
@@ -66,13 +80,14 @@ def cmd_merge(a):
     if a.json:
         _out(json.dumps({"xlsx": str(r.xlsx), "csv": [str(p) for p in r.csvs], "changes_csv": str(r.changes_csv), "merged_groups": r.groups,
                          "unmerged_tables": r.unmerged, "changes": len(r.changes), "warnings": len(r.warnings),
-                         "score_after": after.as_dict()}, ensure_ascii=False, indent=2))
+                         "review_items": _review_items(r), "score_after": after.as_dict()}, ensure_ascii=False, indent=2))
         return 0
     _out(f"結合済み Excel : {r.xlsx}")
     for p in r.csvs:
         _out(f"結合済み CSV   : {p}")
     _out(f"変更ログ       : {r.changes_csv}  (記録 {len(r.changes)} 件 / 要確認 {len(r.warnings)} 件)")
-    _out(f"結合した表 {r.groups} 個 / 列名が合わず結合しなかった表 {r.unmerged} 個")
+    _out(f"結合した表 {r.groups} 個 / 結合せず別シートに残した表 {r.unmerged} 個")
+    _review_text(r)
     _out("")
     _out(score_text(after))
     return 0
@@ -228,7 +243,7 @@ def main(argv=None):
     a = build_parser().parse_args(argv)
     try:
         return a.fn(a) or 0
-    except (FileNotFoundError, ValueError, RuntimeError) as e:
+    except (OSError, ValueError, RuntimeError) as e:
         sys.stderr.write(f"kami: {e}\n")
         return 2
 

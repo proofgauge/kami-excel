@@ -46,24 +46,33 @@ small{color:#666}
 <h1>kami — 神エクセルを機械が読める表に</h1>
 <p class="sub">Excel(.xlsx / .xls)や CSV をここに入れると、問題の診断・整形・修正前後の点数をまとめて出します。
 ファイルはこのパソコンの外には送られません。元のファイルは変更しません。</p>
-<div id="drop">ここにファイルをドラッグ&ドロップ<br><small>(クリックして選ぶこともできます。複数OK)</small>
+<div id="drop" tabindex="0" role="button">ここにファイルをドラッグ&ドロップ<br><small>(クリックして選ぶこともできます。複数OK)</small>
 <input id="pick" type="file" multiple accept=".xlsx,.xlsm,.xls,.csv,.tsv" hidden></div>
 <div id="files"></div>
 <fieldset><legend>オプション</legend>
 <label><input type="checkbox" id="merge"> 複数のファイルを1つの表に結合する(同じ形式のファイル用。出典ファイル列を付けます)</label>
+<label><input type="checkbox" id="wide"> 年度などの列を横に並べたまま残す（縦持ちに変換しない）</label>
 <label><input type="checkbox" id="totals"> 合計行・小計行(内訳の和と一致したもの)を別シートに分ける</label>
 <label><input type="checkbox" id="vall"> 表記ゆれの「提案」も自動で適用する(「取組済」と「取り組み済み」など。安全なものは常に自動で直します)</label>
 <label><input type="checkbox" id="hidden"> 非表示の行・列を削除する</label>
 </fieldset>
-<button id="go" disabled>整形する</button> <span id="status"></span>
-<div id="result"></div>
+<button id="go" disabled>整形する</button> <span id="status" role="status"></span>
+<div id="result" aria-live="polite"></div>
 <script>
-const TOKEN="__TOKEN__";let files=[];
+const TOKEN="__TOKEN__";let files=[],busy=false;
 const drop=document.getElementById('drop'),pick=document.getElementById('pick');
-function show(){document.getElementById('files').textContent=files.length?files.map(f=>f.name).join(' / '):'';document.getElementById('go').disabled=!files.length}
-drop.onclick=()=>pick.click();pick.onchange=()=>{files=[...pick.files];show()};
+function show(){
+ document.getElementById('result').replaceChildren();
+ document.getElementById('files').textContent=files.map(f=>f.name).join(' / ');
+ document.getElementById('go').disabled=!files.length;
+ const merge=document.getElementById('merge');
+ merge.disabled=files.length < 2;
+ if(merge.disabled) merge.checked=false;
+}
+drop.onclick=()=>{if(!busy)pick.click()};pick.onchange=()=>{files=[...pick.files];show()};
+drop.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();drop.click()}};
 drop.ondragover=e=>{e.preventDefault();drop.classList.add('over')};drop.ondragleave=()=>drop.classList.remove('over');
-drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');files=[...e.dataTransfer.files];show()};
+drop.ondrop=e=>{e.preventDefault();drop.classList.remove('over');if(!busy){files=[...e.dataTransfer.files];show()}};
 const esc=s=>String(s).replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));
 function render(j,sid){
   let h='';
@@ -82,18 +91,23 @@ function render(j,sid){
 document.getElementById('go').onclick=async()=>{
  const st=document.getElementById('status'),res=document.getElementById('result');res.innerHTML='';
  try{
-  st.textContent='アップロード中…';
+  document.getElementById('go').disabled=true;
+  busy=true;document.querySelector('fieldset').disabled=true;
+  st.textContent='ファイルを読み込み中…';
   const sid=(await (await fetch('/api/session',{method:'POST',headers:{'X-Kami-Token':TOKEN}})).json()).session;
   for(const f of files){const r=await fetch('/api/upload?session='+sid+'&name='+encodeURIComponent(f.name),{method:'POST',headers:{'X-Kami-Token':TOKEN},body:f});
-   if(!r.ok) throw new Error(f.name+': '+await r.text())}
+   if(!r.ok) throw new Error((await r.json()).error || f.name+' を読み込めません')}
   st.textContent='整形中…';
   const r=await fetch('/api/run?session='+sid,{method:'POST',headers:{'X-Kami-Token':TOKEN,'Content-Type':'application/json'},body:JSON.stringify({
    merge:document.getElementById('merge').checked,totals:document.getElementById('totals').checked?'separate':'flag',
-   variants:document.getElementById('vall').checked?'all':'safe',drop_hidden:document.getElementById('hidden').checked})});
+   variants:document.getElementById('vall').checked?'all':'safe',drop_hidden:document.getElementById('hidden').checked,
+   melt:!document.getElementById('wide').checked})});
   const j=await r.json(); if(!r.ok) throw new Error(j.error||'失敗しました');
   st.textContent='';render(j,sid);
  }catch(e){st.textContent='';res.innerHTML='<p style="color:#b00">'+esc(e.message)+'</p>'}
+ finally{busy=false;document.querySelector('fieldset').disabled=false;document.getElementById('go').disabled=!files.length}
 };
+show();
 </script></body></html>"""
 
 LEVEL_NAME = {1: "レベル1 閲覧・転記可能", 2: "レベル2 集計・分析可能", 3: "レベル3 連携・自動化可能"}
@@ -109,13 +123,15 @@ def _levels(before, after):
 
 
 def _warn_lines(ws, n=12):
+    ws = sorted(ws, key=lambda w: w.rule not in {"MERGE", "L3-09"})
     lines = [f"[{RULES[w.rule].id if w.rule in RULES else w.rule}] {w.sheet} {w.cell}: {w.action}" for w in ws[:n]]
     if len(ws) > n:
         lines.append(f"…ほか{len(ws) - n}件(変更ログ CSV を見てください)")
     return lines
 
 
-def run_job(folder: Path, merge: bool = False, totals: str = "flag", variants: str = "safe", drop_hidden: bool = False) -> dict:
+def run_job(folder: Path, merge: bool = False, totals: str = "flag", variants: str = "safe",
+            drop_hidden: bool = False, melt: bool = True) -> dict:
     """Process every uploaded file in ``folder/in`` and write results to ``folder/out``."""
     src = sorted(p for p in (folder / "in").iterdir() if p.suffix.lower() in ALLOWED)
     if not src:
@@ -123,17 +139,18 @@ def run_job(folder: Path, merge: bool = False, totals: str = "flag", variants: s
     out = folder / "out"
     out.mkdir(exist_ok=True)
     results = []
-    opts = dict(drop_hidden=drop_hidden, variants=variants, totals=totals)
+    opts = dict(drop_hidden=drop_hidden, variants=variants, totals=totals, melt=melt)
     if merge and len(src) >= 2:
         r = merge_files(src, out, stem="merged", **opts)
         after = score(diagnose(r.xlsx))
         results.append({
-            "title": f"{len(src)}個のファイルを結合", "before": False, "levels": _levels(None, after),
-            "summary": f"{r.groups}個の結合表を作りました(列名が一致しない表 {r.unmerged}個は別シートに残しました)。変更 {len(r.changes)} 件 / 要確認 {len(r.warnings)} 件。",
+            "title": f"{len(src)}ファイルの結合結果", "before": False, "levels": _levels(None, after),
+            "summary": f"結合表 {r.groups}個、結合せず別シートに残した表 {r.unmerged}個。変更 {len(r.changes)} 件 / 要確認 {len(r.warnings)} 件。",
             "warnings": _warn_lines(r.warnings), "explain": ""})
     else:
-        for p in src:
-            sub = out / p.stem if len(src) > 1 else out
+        for i, p in enumerate(src, start=1):
+            # Identical stems (e.g. report.csv and report.xlsx) are common.
+            sub = out / f"{i:03d}_{p.name}" if len(src) > 1 else out
             r = fix(p, sub, **opts)
             d0, d1 = diagnose(p), diagnose(r.xlsx)
             b, a = score(d0), score(d1)
@@ -151,7 +168,8 @@ def run_job(folder: Path, merge: bool = False, totals: str = "flag", variants: s
 
 
 def _safe_name(name: str) -> str:
-    name = Path(unquote(name).replace("\\", "/")).name
+    # parse_qs already decoded the upload name.
+    name = Path(name.replace("\\", "/")).name
     name = re.sub(r"[\x00-\x1f<>:\"|?*]", "_", name).strip(". ")
     return name or "upload"
 
@@ -235,14 +253,18 @@ def make_server(host: str = "127.0.0.1", port: int = 0, workdir: Path | None = N
                     name = _safe_name(parse_qs(u.query).get("name", ["upload"])[0])
                     if Path(name).suffix.lower() not in ALLOWED:
                         return self._json(400, {"error": f"{name}: 対応していない形式です(.xlsx .xls .csv)"})
-                    (sess / "in" / name).write_bytes(self.rfile.read(n))
+                    try:
+                        with (sess / "in" / name).open("xb") as f:
+                            f.write(self.rfile.read(n))
+                    except FileExistsError:
+                        return self._json(409, {"error": f"「{name}」が重複しています。ファイル名を変えて選び直してください。"})
                     return self._json(200, {"ok": True})
                 if u.path == "/api/run":
                     opts = json.loads(self.rfile.read(n) or b"{}")
                     res = run_job(sess, merge=bool(opts.get("merge")),
                                   totals=opts.get("totals") if opts.get("totals") in ("flag", "separate") else "flag",
                                   variants=opts.get("variants") if opts.get("variants") in ("safe", "all") else "safe",
-                                  drop_hidden=bool(opts.get("drop_hidden")))
+                                  drop_hidden=bool(opts.get("drop_hidden")), melt=bool(opts.get("melt", True)))
                     return self._json(200, res)
             except (ValueError, OSError) as e:
                 return self._json(400, {"error": str(e)})

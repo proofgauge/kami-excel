@@ -5,6 +5,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 from datetime import date, datetime
+from decimal import Decimal
 
 # --------------------------------------------------------------- full-width
 _ZEN_DIGITS = {0xFF10 + i: 0x30 + i for i in range(10)}
@@ -16,6 +17,11 @@ _ZEN_NUM_PUNCT = {ord("，"): ",", ord("．"): ".", ord("－"): "-", ord("＋"):
 def zen_to_han_number_text(s: str) -> str:
     """Full-width digits, letters and number punctuation -> ASCII."""
     return s.translate(_ZEN_DIGITS).translate(_ZEN_ALPHA).translate(_ZEN_NUM_PUNCT)
+
+
+def identifier_header(h: str) -> bool:
+    """Do not infer membership or sequence numbers from adjacent records."""
+    return bool(re.search(r"コード|番号|識別子|code|(?:No\.?|ID)(?:$|[ _(])", zen_to_han_number_text(h), re.I))
 
 
 def has_zenkaku_digit(s: str) -> bool:
@@ -134,6 +140,37 @@ class ParsedNumber:
     changed: bool = True  # the text differs from a plain ASCII number
 
 
+def exact_excel_number(text: str) -> bool:
+    """Keep identifiers, underflow and over-precision values as text."""
+    if not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", text):
+        return False
+    unsigned = text.lstrip("+-")
+    integer = unsigned.partition(".")[0]
+    if len(integer) > 1 and integer.startswith("0"):
+        return False
+    if len(integer) > 15 or len(unsigned) > 340:
+        return False
+    significant = unsigned.replace(".", "").lstrip("0").rstrip("0")
+    if len(significant) > 15:
+        return False
+    number = Decimal(text)
+    return not number or (number.adjusted() >= -307 and Decimal(str(float(number))) == number)
+
+
+def _number_unit(m: re.Match) -> str:
+    return m.group("unit") or ("円" if m.group("yen") else "")
+
+
+def number_text_unit(s: str) -> str | None:
+    """Recognize a numeric token without deciding whether Excel can store it.
+
+    None means not a number, "" a number without a unit. Leading zeroes and
+    precision belong to the original record even when conversion is unsafe.
+    """
+    m = _NUM_RE.match(zen_to_han_number_text(s).strip())
+    return _number_unit(m) if m else None
+
+
 def parse_number_text(s: str) -> ParsedNumber | None:
     """Parse a *string* that represents one number.  Returns None if it is not
     exactly one number (with optional sign ▲/△, thousands commas, unit, footnote)."""
@@ -144,14 +181,13 @@ def parse_number_text(s: str) -> ParsedNumber | None:
     if not m:
         return None
     num = m.group("num").replace(",", "").replace(" ", "")
+    if not exact_excel_number(num):
+        return None
     val: float | int = float(num) if "." in num else int(num)
     if m.group("sign"):
         val = -val
-    unit = m.group("unit") or ("円" if m.group("yen") else "")
-    if unit == "％":
-        unit = "%"
     note = " ".join(x for x in (m.group("pre"), m.group("foot")) if x)
-    return ParsedNumber(val, unit, note)
+    return ParsedNumber(val, _number_unit(m), note)
 
 
 def is_number_like(v) -> bool:
@@ -256,6 +292,40 @@ def split_time_header(h: str):
     if m:
         return m.group("t"), m.group("rest")
     return None
+
+
+@dataclass
+class WideColumns:
+    """A one-to-one mapping from (period, measure) to an input column."""
+    columns: list[int]
+    source: dict[tuple[str, str], int]
+    units: dict[str, str]
+    conflict: str = ""
+
+
+def wide_columns(headers: list[str]) -> WideColumns:
+    """Plan a pivot without guessing which measurement or unit a value belongs to."""
+    plan = WideColumns([], {}, {})
+    for j, header in enumerate(headers):
+        suffix = re.search(r"\(([^()]*)\)$", header)
+        pair = split_time_header(header[:suffix.start()] if suffix else header)
+        if pair is None:
+            continue
+        plan.columns.append(j)
+        period, measure = pair
+        unit = suffix.group(0) if suffix else ""
+        if plan.conflict:
+            continue
+        if pair in plan.source:
+            other = headers[plan.source[pair]]
+            plan.conflict = f"「{other}」と「{header}」の時点・項目が重複しています"
+        elif measure in plan.units and plan.units[measure] != unit:
+            first = plan.units[measure] or "単位なし"
+            plan.conflict = f"「{measure or '値'}」の単位が揃っていません（{first}、{unit or '単位なし'}）"
+        else:
+            plan.source[pair] = j
+            plan.units[measure] = unit
+    return plan
 
 
 # --------------------------------------------------------------- 都道府県 (JIS X 0401 codes)
